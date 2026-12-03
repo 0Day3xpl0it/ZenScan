@@ -141,3 +141,17 @@ def test_delayed_template_probes_in_sequence(monkeypatch):
     scan(s)
     assert (seen["peak"], seen["total"]) == (1, 3)
     assert time.monotonic() - start >= 0.15
+
+
+def test_queued_reverse_dns_lookups_keep_their_names(monkeypatch):
+    def slowish(ip):
+        time.sleep(0.2)
+        return (f"host-{ip}", [], [ip])
+
+    monkeypatch.setattr(scanner_mod.socket, "gethostbyaddr", slowish)
+    s = make(resolve_dns=True, dns_timeout=0.35)
+
+    async def go():
+        return await asyncio.gather(*(s.reverse_dns(f"10.0.0.{i}") for i in range(60)))
+
+    assert all(asyncio.run(go()))

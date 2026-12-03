@@ -25,6 +25,9 @@ REFUSAL_IS_DELAYED = os.name == "nt"
 MIN_DISCOVERY_TIMEOUT = 2.5 if REFUSAL_IS_DELAYED else 0.0
 
 
+DNS_WORKERS = 16
+
+
 class PymapScanner:
     def __init__(
         self,
@@ -67,7 +70,8 @@ class PymapScanner:
         self.verbose = verbose
         self.resolve_dns = resolve_dns
         self.dns_timeout = dns_timeout
-        self._dns_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="pymap-dns")
+        self._dns_pool = ThreadPoolExecutor(max_workers=DNS_WORKERS, thread_name_prefix="pymap-dns")
+        self._dns_slots = asyncio.Semaphore(DNS_WORKERS)
         self._sockets = asyncio.Semaphore(self.profile.concurrency)
 
         # Check privilege for raw-socket scan types
@@ -405,9 +409,19 @@ class PymapScanner:
         if not self.resolve_dns:
             return ""
         loop = asyncio.get_running_loop()
+        # Wait for a free thread first so that queueing does not use up the timeout
+        slots = self._dns_slots
+        await slots.acquire()
+        lookup = loop.run_in_executor(self._dns_pool, socket.gethostbyaddr, ip)
+
+        def _finished(done: asyncio.Future) -> None:
+            slots.release()  # only when the thread is really free again
+            if not done.cancelled():
+                done.exception()  # mark retrieved if we stopped waiting
+
+        lookup.add_done_callback(_finished)
         try:
-            lookup = loop.run_in_executor(self._dns_pool, socket.gethostbyaddr, ip)
-            return (await asyncio.wait_for(lookup, timeout=self.dns_timeout))[0]
+            return (await asyncio.wait_for(asyncio.shield(lookup), timeout=self.dns_timeout))[0]
         except (OSError, UnicodeError, asyncio.TimeoutError):
             return ""
 
@@ -501,6 +515,7 @@ class PymapScanner:
             targets = list(targets)
             random.shuffle(targets)
         self._sockets = asyncio.Semaphore(self.profile.concurrency)
+        self._dns_slots = asyncio.Semaphore(DNS_WORKERS)
         hosts_gate = asyncio.Semaphore(self.profile.host_parallelism)
         done = 0
 
