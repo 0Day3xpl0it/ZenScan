@@ -17,6 +17,13 @@ Asynchronous network and port scanner in pure Python (3.10+). Only scan networks
 `-PS 22,80,443` sets the discovery ports, `-n` skips reverse DNS, `-v` shows progress.
 Scripts: http-title, http-headers, banner, ftp-anon, redis-info, ssl-cert, smtp-commands.
 
+## Behaviour notes
+
+- One connection budget (set by `-T`) is shared by all hosts, including discovery probes.
+- `-T0` to `-T2` send discovery probes one at a time.
+- Control characters are removed from every report format.
+- Ctrl-C exits with code 130.
+
 ## Windows notes
 
 - Raw scans (`-sF -sN -sX -sA -sW`) are not available; `-sS` falls back to `-sT`.

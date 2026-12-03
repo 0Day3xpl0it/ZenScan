@@ -99,26 +99,39 @@ class PymapScanner:
             if ok:
                 return True, "echo-reply", rtt
 
-        # TCP connect probes across the discovery ports, concurrently
+        # TCP connect probes across the discovery ports
         tcp_timeout = max(timeout, MIN_DISCOVERY_TIMEOUT)
-        async def _try(port: int) -> tuple[bool, str, float | None]:
-            t0 = time.monotonic()
-            try:
-                _, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=tcp_timeout)
-            except ConnectionRefusedError:
-                # RST received -> host is definitely up
-                return True, f"reset({port})", (time.monotonic() - t0) * 1000.0
-            except (OSError, asyncio.TimeoutError):
-                return False, "no-response", None
-            rtt = (time.monotonic() - t0) * 1000.0
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:
-                pass
-            return True, f"syn-ack({port})", rtt
 
-        tasks = [asyncio.create_task(_try(p)) for p in self.discovery_tcp_ports]
+        async def _tcp_probe(port: int) -> tuple[bool, str, float | None]:
+            # Same socket budget and rate limit as the port scan; time starts after both
+            async with self._sockets:
+                await self.rate_limiter.acquire()
+                t0 = time.monotonic()
+                try:
+                    _, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=tcp_timeout)
+                except ConnectionRefusedError:
+                    # RST received -> host is definitely up
+                    return True, f"reset({port})", (time.monotonic() - t0) * 1000.0
+                except (OSError, asyncio.TimeoutError):
+                    return False, "no-response", None
+                rtt = (time.monotonic() - t0) * 1000.0
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+                return True, f"syn-ack({port})", rtt
+
+        # Slow templates (-T0..-T2) probe one port at a time
+        if self.profile.scan_delay > 0:
+            for port in self.discovery_tcp_ports:
+                await asyncio.sleep(self.profile.scan_delay)
+                result = await _tcp_probe(port)
+                if result[0]:
+                    return result
+            return False, "no-response", None
+
+        tasks = [asyncio.create_task(_tcp_probe(p)) for p in self.discovery_tcp_ports]
         try:
             for next_done in asyncio.as_completed(tasks):
                 result = await next_done

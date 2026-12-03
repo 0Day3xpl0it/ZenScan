@@ -100,3 +100,39 @@ def test_discovery_sees_refused_host_on_default_timing(closed_port):
     """A host that only refuses connections is up, even where refusal is slow."""
     s = PymapScanner(ping_only=True, resolve_dns=False, discovery_tcp_ports=[closed_port])
     assert scan(s).status == "up"
+
+
+def _count_connections(monkeypatch):
+    seen = {"open": 0, "peak": 0, "total": 0}
+
+    async def fake_connect(ip, port):
+        seen["open"] += 1
+        seen["total"] += 1
+        seen["peak"] = max(seen["peak"], seen["open"])
+        try:
+            await asyncio.sleep(0.02)
+        finally:
+            seen["open"] -= 1
+        raise OSError("unreachable")
+
+    monkeypatch.setattr(scanner_mod.asyncio, "open_connection", fake_connect)
+    monkeypatch.setattr(scanner_mod, "is_icmp_capable", lambda: False)
+    return seen
+
+
+def test_discovery_respects_socket_cap(monkeypatch):
+    seen = _count_connections(monkeypatch)
+    s = make(skip_discovery=False, ping_only=True, discovery_tcp_ports=list(range(1, 11)))
+    s.profile = TimingProfile("test", 1, 1.0, 1.0, 1.0, 0, 0.0)
+    assert scan(s).status == "down"
+    assert (seen["peak"], seen["total"]) == (1, 10)
+
+
+def test_delayed_template_probes_in_sequence(monkeypatch):
+    seen = _count_connections(monkeypatch)
+    s = make(skip_discovery=False, ping_only=True, discovery_tcp_ports=[1, 2, 3])
+    s.profile = TimingProfile("test", 100, 1.0, 1.0, 1.0, 0, 0.05)
+    start = time.monotonic()
+    scan(s)
+    assert (seen["peak"], seen["total"]) == (1, 3)
+    assert time.monotonic() - start >= 0.15
