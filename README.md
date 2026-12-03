@@ -23,6 +23,8 @@ Scripts: http-title, http-headers, banner, ftp-anon, redis-info, ssl-cert, smtp-
 - `-T0` to `-T2` send discovery probes one at a time.
 - Control characters are removed from every report format.
 - Ctrl-C exits with code 130.
+- One run covers at most 65536 targets; `--exclude` accepts CIDRs of any size.
+- `-F` and the default UDP scan use the 24 common ports. An explicit `--top-ports N` pads to N with low-numbered ports.
 
 ## Windows notes
 

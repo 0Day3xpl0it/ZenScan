@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+from typing import Callable
 
 
 MAX_TARGETS = 65536
@@ -89,3 +90,35 @@ def expand_target_spec(spec: str) -> list[tuple[str, str]]:
         raise ValueError(f"Failed to resolve target '{spec}': {exc}") from exc
 
     raise ValueError(f"Unable to parse target '{spec}'")
+
+
+def build_exclusion(specs: list[str]) -> Callable[[str], bool]:
+    """Return a test for excluded addresses. CIDRs are matched, not expanded."""
+    networks = []
+    addresses: set[str] = set()
+    for spec in (s.strip() for s in specs):
+        if "/" in spec:
+            networks.append(ipaddress.ip_network(spec, strict=False))
+        else:
+            addresses.update(ip for _, ip in expand_target_spec(spec))
+
+    def excluded(ip: str) -> bool:
+        if ip in addresses:
+            return True
+        parsed = ipaddress.ip_address(ip)
+        return any(parsed in net for net in networks)
+
+    return excluded
+
+
+def collect_targets(specs: list[str], exclude: list[str]) -> list[tuple[str, str]]:
+    """Expand all specs, dropping exclusions and duplicates, within MAX_TARGETS."""
+    excluded = build_exclusion(exclude)
+    found: dict[str, str] = {}  # ip -> display name, in first-seen order
+    for spec in specs:
+        for display, ip in expand_target_spec(spec):
+            if ip not in found and not excluded(ip):
+                found[ip] = display
+                if len(found) > MAX_TARGETS:
+                    raise ValueError(f"Too many targets; the limit is {MAX_TARGETS}")
+    return [(display, ip) for ip, display in found.items()]

@@ -1,6 +1,6 @@
 import pytest
 
-from pymap.targets import expand_target_spec
+from pymap.targets import collect_targets, expand_target_spec
 
 
 @pytest.mark.parametrize("spec,count", [("192.168.1.0/24", 254), ("10.0.0.5/32", 1), ("10.0.0.0/31", 2)])
@@ -21,3 +21,18 @@ def test_rejected(spec):
 
 def test_comment_ignored():
     assert expand_target_spec("# note") == []
+
+
+def test_large_exclude_is_allowed():
+    got = collect_targets(["10.0.0.1", "192.168.1.1"], ["10.0.0.0/8"])
+    assert got == [("192.168.1.1", "192.168.1.1")]
+
+
+def test_exclude_single_and_duplicates():
+    got = collect_targets(["10.0.0.1-3", "10.0.0.2"], ["10.0.0.1"])
+    assert [ip for _, ip in got] == ["10.0.0.2", "10.0.0.3"]
+
+
+def test_combined_total_is_capped():
+    with pytest.raises(ValueError, match="Too many targets"):
+        collect_targets(["10.0.0.0/16", "10.1.0.0/16"], [])

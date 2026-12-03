@@ -2,6 +2,8 @@ import json
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
+import pytest
+
 from pymap import cli
 
 
@@ -65,3 +67,9 @@ def test_reported_start_time_is_within_the_run(tmp_path, servers):
     first = paths["N"].read_text(encoding="utf-8").splitlines()[0]
     started = datetime.strptime(first.split(" at ")[1], "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
     assert before <= started <= after
+
+
+@pytest.mark.parametrize("spec", ["U:53", "80,U:53", "", ","])
+def test_ps_rejects_non_tcp(spec, capsys):
+    assert cli.main(["127.0.0.1", "-sn", "-PS", spec]) == 2
+    assert "-PS needs TCP ports" in capsys.readouterr().err

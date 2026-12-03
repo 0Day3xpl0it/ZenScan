@@ -13,7 +13,7 @@ from .output import format_greppable, format_json, format_normal, format_xml
 from .ports import parse_port_spec
 from .scanner import PymapScanner
 from .scripts import resolve_scripts
-from .targets import expand_target_spec
+from .targets import collect_targets
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -101,19 +101,7 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
         return 1
 
     # Expand targets & exclusions
-    excluded_ips: set[str] = set()
-    if args.exclude:
-        for ex in args.exclude.split(","):
-            for _, ip in expand_target_spec(ex):
-                excluded_ips.add(ip)
-
-    targets: list[tuple[str, str]] = []
-    seen_ips: set[str] = set()
-    for t in raw_targets:
-        for disp, ip in expand_target_spec(t):
-            if ip not in excluded_ips and ip not in seen_ips:
-                seen_ips.add(ip)
-                targets.append((disp, ip))
+    targets = collect_targets(raw_targets, args.exclude.split(",") if args.exclude else [])
 
     if not targets:
         print("No valid targets remaining after exclusions.", file=sys.stderr)
@@ -161,7 +149,7 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
         source_port=args.source_port,
         verbose=args.verbose,
         resolve_dns=not args.no_dns,
-        discovery_tcp_ports=parse_port_spec(args.PS)["tcp"] if args.PS else None,
+        discovery_tcp_ports=_discovery_ports(args.PS),
     )
 
     started_at = datetime.now(timezone.utc)
@@ -205,6 +193,15 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
             print(f"pymap: could not write {path}: {exc}", file=sys.stderr)
             status = 1
     return status
+
+
+def _discovery_ports(spec: str | None) -> list[int] | None:
+    if spec is None:
+        return None
+    parsed = parse_port_spec(spec, include_udp=False) if spec.strip() else {"tcp": [], "udp": []}
+    if parsed["udp"] or not parsed["tcp"]:
+        raise ValueError(f"-PS needs TCP ports only, got '{spec}'")
+    return parsed["tcp"]
 
 
 def _safe_print(text: str) -> None:
