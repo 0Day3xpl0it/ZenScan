@@ -21,7 +21,8 @@ from .timing import TIMING_PROFILES, AdaptiveRTT, TimingProfile, TokenBucketRate
 
 
 # Windows retries a refused connect for about 2 s before reporting it
-MIN_DISCOVERY_TIMEOUT = 2.5 if os.name == "nt" else 0.0
+REFUSAL_IS_DELAYED = os.name == "nt"
+MIN_DISCOVERY_TIMEOUT = 2.5 if REFUSAL_IS_DELAYED else 0.0
 
 
 class PymapScanner:
@@ -110,8 +111,10 @@ class PymapScanner:
                 try:
                     _, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=tcp_timeout)
                 except ConnectionRefusedError:
-                    # RST received -> host is definitely up
-                    return True, f"reset({port})", (time.monotonic() - t0) * 1000.0
+                    # RST received -> host is definitely up. On Windows the elapsed
+                    # time is mostly the OS retrying, so it is not a latency.
+                    rtt = None if REFUSAL_IS_DELAYED else (time.monotonic() - t0) * 1000.0
+                    return True, f"reset({port})", rtt
                 except (OSError, asyncio.TimeoutError):
                     return False, "no-response", None
                 rtt = (time.monotonic() - t0) * 1000.0

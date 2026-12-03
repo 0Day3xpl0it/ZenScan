@@ -71,7 +71,7 @@ def test_slow_reverse_dns_does_not_stall(monkeypatch):
     start = time.monotonic()
     hosts = asyncio.run(s.run(targets, {}))
     assert time.monotonic() - start < 15
-    assert all(h.status == "up" and h.latency_ms < 500 for h in hosts)
+    assert all(h.status == "up" and (h.latency_ms or 0) < 500 for h in hosts)
 
 
 def test_discovery_finds_host(servers):
@@ -99,7 +99,12 @@ def test_udp_closed(closed_udp_port):
 def test_discovery_sees_refused_host_on_default_timing(closed_port):
     """A host that only refuses connections is up, even where refusal is slow."""
     s = PymapScanner(ping_only=True, resolve_dns=False, discovery_tcp_ports=[closed_port])
-    assert scan(s).status == "up"
+    host = scan(s)
+    assert host.status == "up"
+    if scanner_mod.REFUSAL_IS_DELAYED and host.status_reason.startswith("reset"):
+        assert host.latency_ms is None
+    else:
+        assert host.latency_ms < 500
 
 
 def _count_connections(monkeypatch):
