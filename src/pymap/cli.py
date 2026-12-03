@@ -170,16 +170,22 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
     elapsed = time.monotonic() - t0
     args_str = " ".join(argv if argv is not None else sys.argv[1:])
 
-    normal_out = format_normal(
-        hosts,
-        elapsed,
-        args_str,
-        show_reason=args.reason,
-        open_only=args.open,
-        ping_only=args.sn,
-        started_at=started_at,
-    )
-    _safe_print(normal_out)
+    status = 0
+    normal_out: str | None = None
+    try:
+        normal_out = format_normal(
+            hosts,
+            elapsed,
+            args_str,
+            show_reason=args.reason,
+            open_only=args.open,
+            ping_only=args.sn,
+            started_at=started_at,
+        )
+        _safe_print(normal_out)
+    except Exception as exc:
+        print(f"pymap: could not produce the normal report: {exc}", file=sys.stderr)
+        status = 1
 
     # Each report is written on its own so one failure cannot lose the others
     outputs = (
@@ -188,7 +194,6 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
         (args.oJ, lambda: format_json(hosts, elapsed, args_str) + "\n"),
         (args.oG, lambda: format_greppable(hosts) + "\n"),
     )
-    status = 0
     for path, render in outputs:
         if not path:
             continue

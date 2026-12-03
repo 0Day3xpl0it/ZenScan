@@ -56,7 +56,7 @@ class AdaptiveRTT:
 
 
 class TokenBucketRateLimiter:
-    """Async token-bucket rate limiter supporting --min-rate / --max-rate."""
+    """Async token-bucket rate limiter supporting --max-rate."""
 
     def __init__(self, max_rate: float | None = None) -> None:
         self.max_rate = max_rate

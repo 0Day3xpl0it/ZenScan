@@ -1,5 +1,6 @@
 import json
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 
 from pymap import cli
 
@@ -43,3 +44,24 @@ def test_raw_scan_without_privilege(monkeypatch, capsys):
     monkeypatch.setattr("pymap.scanner.is_privileged", lambda: False)
     assert cli.main(["127.0.0.1", "-sF", "-p", "80"]) == 2
     assert "requires root" in capsys.readouterr().err
+
+
+def test_failing_normal_report_keeps_the_others(tmp_path, servers, monkeypatch, capsys):
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cli, "format_normal", boom)
+    code, paths = run(tmp_path, servers["http"])
+    assert code == 1
+    assert not paths["N"].exists()
+    assert paths["X"].exists() and paths["J"].exists() and paths["G"].exists()
+    assert "boom" in capsys.readouterr().err
+
+
+def test_reported_start_time_is_within_the_run(tmp_path, servers):
+    before = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    _, paths = run(tmp_path, servers["http"])
+    after = datetime.now(timezone.utc)
+    first = paths["N"].read_text(encoding="utf-8").splitlines()[0]
+    started = datetime.strptime(first.split(" at ")[1], "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+    assert before <= started <= after
