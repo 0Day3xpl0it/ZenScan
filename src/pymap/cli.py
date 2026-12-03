@@ -164,7 +164,6 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
         normal_out = format_normal(
             hosts,
             elapsed,
-            args_str,
             show_reason=args.reason,
             open_only=args.open,
             ping_only=args.sn,

@@ -28,8 +28,6 @@ async def probe_service(
         "extrainfo": "",
         "banner": "",
         "tls": False,
-        "tls_cert": None,
-        "http_raw": b"",
     }
 
     # 1. Try TLS wrap on common TLS ports or if plain probe yields TLS alert
@@ -87,7 +85,6 @@ async def probe_service(
             except asyncio.TimeoutError:
                 resp = b""
             if resp:
-                info["http_raw"] = resp
                 if not info["banner"]:
                     info["banner"] = resp[:512].decode("utf-8", errors="replace").strip()
                 matched = match_service_signature(resp)
@@ -139,8 +136,6 @@ async def _probe_tls(ip: str, port: int, hostname: str, timeout: float) -> dict[
 
         res: dict[str, Any] = {
             "tls": True,
-            "tls_cert": cert_info,
-            "http_raw": resp,
             "extrainfo": cert_info.get("tls_version") or "TLS",
         }
         if resp:

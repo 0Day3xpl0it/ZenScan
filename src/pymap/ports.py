@@ -62,7 +62,7 @@ def parse_port_spec(
         if include_tcp:
             for p, _ in TOP_PORTS_TCP[:n]:
                 tcp_ports.add(p)
-            # If requested more than curated list, fill from 1..1024
+            # If more were requested than the curated list holds, fill from port 1 upward
             if n > len(TOP_PORTS_TCP):
                 for p in range(1, 65536):
                     if len(tcp_ports) >= n:

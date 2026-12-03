@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from xml.dom import minidom
@@ -16,7 +15,6 @@ from .text import clean_text
 def format_normal(
     hosts: list[HostResult],
     elapsed: float,
-    args_str: str,
     show_reason: bool = False,
     open_only: bool = False,
     ping_only: bool = False,
