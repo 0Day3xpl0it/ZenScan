@@ -1,0 +1,500 @@
+"""Core asynchronous scanning engine."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import random
+import socket
+import struct
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+from .models import HostResult, OSGuess, PortResult
+from .packets import build_icmp_echo, build_tcp_segment, get_source_ip_for, is_icmp_capable, is_privileged
+from .probes import probe_service, udp_payload_for_port
+from .scripts import BUILTIN_SCRIPTS
+from .services import lookup_service
+from .timing import TIMING_PROFILES, AdaptiveRTT, TimingProfile, TokenBucketRateLimiter
+
+
+# Windows retries a refused connect for about 2 s before reporting it
+MIN_DISCOVERY_TIMEOUT = 2.5 if os.name == "nt" else 0.0
+
+
+class PymapScanner:
+    def __init__(
+        self,
+        scan_type: str = "T",
+        udp_scan: bool = False,
+        timing: int = 3,
+        service_version: bool = False,
+        os_detect: bool = False,
+        scripts: list[str] | None = None,
+        skip_discovery: bool = False,
+        ping_only: bool = False,
+        discovery_tcp_ports: list[int] | None = None,
+        max_rate: float | None = None,
+        max_retries: int | None = None,
+        scan_delay: float | None = None,
+        randomize_ports: bool = True,
+        randomize_hosts: bool = False,
+        source_port: int | None = None,
+        verbose: int = 0,
+        resolve_dns: bool = True,
+        dns_timeout: float = 2.0,
+    ) -> None:
+        self.scan_type = scan_type.upper()
+        self.udp_scan = udp_scan
+        self.profile = TIMING_PROFILES[timing]
+        if max_retries is not None:
+            self.profile = replace(self.profile, max_retries=max_retries)
+        if scan_delay is not None:
+            self.profile = replace(self.profile, scan_delay=scan_delay)
+        self.service_version = service_version
+        self.os_detect = os_detect
+        self.scripts = scripts or []
+        self.skip_discovery = skip_discovery
+        self.ping_only = ping_only
+        self.discovery_tcp_ports = discovery_tcp_ports or [80, 443, 22, 21, 25, 3389]
+        self.rate_limiter = TokenBucketRateLimiter(max_rate)
+        self.randomize_ports = randomize_ports
+        self.randomize_hosts = randomize_hosts
+        self.source_port = source_port
+        self.verbose = verbose
+        self.resolve_dns = resolve_dns
+        self.dns_timeout = dns_timeout
+        self._dns_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="pymap-dns")
+        self._sockets = asyncio.Semaphore(self.profile.concurrency)
+
+        # Check privilege for raw-socket scan types
+        raw_modes = {"S", "F", "N", "X", "A", "W"}
+        self.use_raw = self.scan_type in raw_modes
+        if self.use_raw and not is_privileged():
+            if self.scan_type == "S":
+                print(
+                    "[!] TCP SYN scan (-sS) requires root/CAP_NET_RAW; falling back to TCP Connect (-sT).",
+                    file=sys.stderr,
+                )
+                self.scan_type = "T"
+                self.use_raw = False
+            else:
+                raise PermissionError(
+                    f"Scan type -s{self.scan_type} requires root privileges (CAP_NET_RAW)."
+                )
+
+    async def discover_host(self, ip: str, timeout: float) -> tuple[bool, str, float | None]:
+        """Determine if host is up via ICMP (if root) or TCP connect probes."""
+        if self.skip_discovery:
+            return True, "user-set", None
+
+        # Try ICMP Echo if permitted and IPv4
+        if is_icmp_capable() and ":" not in ip:
+            try:
+                ok, rtt = await self._icmp_ping(ip, timeout)
+            except OSError:
+                ok, rtt = False, None
+            if ok:
+                return True, "echo-reply", rtt
+
+        # TCP connect probes across the discovery ports, concurrently
+        tcp_timeout = max(timeout, MIN_DISCOVERY_TIMEOUT)
+        async def _try(port: int) -> tuple[bool, str, float | None]:
+            t0 = time.monotonic()
+            try:
+                _, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=tcp_timeout)
+            except ConnectionRefusedError:
+                # RST received -> host is definitely up
+                return True, f"reset({port})", (time.monotonic() - t0) * 1000.0
+            except (OSError, asyncio.TimeoutError):
+                return False, "no-response", None
+            rtt = (time.monotonic() - t0) * 1000.0
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return True, f"syn-ack({port})", rtt
+
+        tasks = [asyncio.create_task(_try(p)) for p in self.discovery_tcp_ports]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                result = await next_done
+                if result[0]:
+                    return result
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        return False, "no-response", None
+
+    async def _icmp_ping(self, ip: str, timeout: float) -> tuple[bool, float | None]:
+        loop = asyncio.get_running_loop()
+
+        def _sync_ping() -> tuple[bool, float | None]:
+            ident = os.getpid() & 0xFFFF
+            pkt = build_icmp_echo(ident)
+            with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as s:
+                s.settimeout(timeout)
+                t0 = time.monotonic()
+                s.sendto(pkt, (ip, 0))
+                while time.monotonic() - t0 < timeout:
+                    try:
+                        data, addr = s.recvfrom(1024)
+                    except socket.timeout:
+                        return False, None
+                    if addr[0] != ip or len(data) < 28:
+                        continue
+                    ihl = (data[0] & 0x0F) * 4
+                    icmp_type, _, _, r_id, _ = struct.unpack("!BBHHH", data[ihl:ihl + 8])
+                    if icmp_type == 0 and r_id == ident:
+                        return True, (time.monotonic() - t0) * 1000.0
+            return False, None
+
+        return await loop.run_in_executor(None, _sync_ping)
+
+    async def scan_tcp_connect(
+        self, ip: str, port: int, rtt_est: AdaptiveRTT
+    ) -> PortResult:
+        service = lookup_service(port, "tcp")
+        attempts = self.profile.max_retries + 1
+        last_reason = "no-response"
+
+        for _ in range(attempts):
+            await self.rate_limiter.acquire()
+            if self.profile.scan_delay > 0:
+                await asyncio.sleep(self.profile.scan_delay)
+            t0 = time.monotonic()
+            writer: asyncio.StreamWriter | None = None
+            try:
+                _, writer = await asyncio.wait_for(
+                    asyncio.open_connection(ip, port),
+                    timeout=rtt_est.timeout,
+                )
+                rtt = (time.monotonic() - t0) * 1000.0
+                rtt_est.update(rtt / 1000.0)
+                return PortResult(
+                    port=port,
+                    proto="tcp",
+                    state="open",
+                    reason="syn-ack",
+                    service=service,
+                    rtt_ms=round(rtt, 2),
+                )
+            except ConnectionRefusedError:
+                rtt = (time.monotonic() - t0) * 1000.0
+                rtt_est.update(rtt / 1000.0)
+                return PortResult(
+                    port=port,
+                    proto="tcp",
+                    state="closed",
+                    reason="conn-refused",
+                    service=service,
+                    rtt_ms=round(rtt, 2),
+                )
+            except asyncio.TimeoutError:
+                last_reason = "no-response"
+            except OSError as exc:
+                last_reason = f"host-unreach({exc.errno})"
+                return PortResult(
+                    port=port,
+                    proto="tcp",
+                    state="filtered",
+                    reason=last_reason,
+                    service=service,
+                )
+            finally:
+                if writer:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except Exception:
+                        pass
+
+        return PortResult(
+            port=port,
+            proto="tcp",
+            state="filtered",
+            reason=last_reason,
+            service=service,
+        )
+
+    async def scan_tcp_raw(
+        self, ip: str, ports: list[int], rtt_est: AdaptiveRTT
+    ) -> list[PortResult]:
+        """Raw-socket TCP SYN/FIN/NULL/Xmas/ACK/Window scanner (IPv4, privileged)."""
+        loop = asyncio.get_running_loop()
+        flag_map = {
+            "S": 0x02,  # SYN
+            "F": 0x01,  # FIN
+            "N": 0x00,  # NULL
+            "X": 0x29,  # FIN + PSH + URG
+            "A": 0x10,  # ACK
+            "W": 0x10,  # ACK (Window)
+        }
+        flags = flag_map[self.scan_type]
+        src_ip = get_source_ip_for(ip)
+
+        def _raw_batch() -> list[PortResult]:
+            results: dict[int, PortResult] = {}
+            sport_base = self.source_port or random.randint(40000, 60000)
+            sent_times: dict[int, float] = {}
+            sent_sports: dict[int, int] = {}
+
+            with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP) as rs:
+                rs.settimeout(0.05)
+                for idx, dport in enumerate(ports):
+                    sport = self.source_port or (sport_base + (idx % 5000))
+                    seg = build_tcp_segment(src_ip, ip, sport, dport, flags, seq=random.randint(1, 0xFFFFFFFF))
+                    sent_times[dport] = time.monotonic()
+                    sent_sports[dport] = sport
+                    rs.sendto(seg, (ip, 0))
+                    if self.profile.scan_delay > 0:
+                        time.sleep(self.profile.scan_delay)
+
+                deadline = time.monotonic() + max(rtt_est.timeout, 1.0)
+                while time.monotonic() < deadline and len(results) < len(ports):
+                    try:
+                        pkt, addr = rs.recvfrom(4096)
+                    except socket.timeout:
+                        continue
+                    if addr[0] != ip or len(pkt) < 40:
+                        continue
+                    ihl = (pkt[0] & 0x0F) * 4
+                    ttl = pkt[8]
+                    tcp = pkt[ihl:ihl + 20]
+                    if len(tcp) < 20:
+                        continue
+                    r_sport, r_dport, _, _, _, r_flags, r_win, _, _ = struct.unpack("!HHIIBBHHH", tcp)
+                    if sent_sports.get(r_sport) != r_dport:
+                        continue
+                    rtt = (time.monotonic() - sent_times[r_sport]) * 1000.0
+                    svc = lookup_service(r_sport, "tcp")
+
+                    if self.scan_type == "S":
+                        if (r_flags & 0x12) == 0x12:  # SYN+ACK
+                            # Send RST to close half-open connection cleanly
+                            rst = build_tcp_segment(src_ip, ip, r_dport, r_sport, 0x04)
+                            rs.sendto(rst, (ip, 0))
+                            results[r_sport] = PortResult(r_sport, "tcp", "open", "syn-ack", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
+                        elif r_flags & 0x04:  # RST
+                            results[r_sport] = PortResult(r_sport, "tcp", "closed", "reset", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
+                    elif self.scan_type in {"F", "N", "X"}:
+                        if r_flags & 0x04:
+                            results[r_sport] = PortResult(r_sport, "tcp", "closed", "reset", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
+                    elif self.scan_type == "A":
+                        if r_flags & 0x04:
+                            results[r_sport] = PortResult(r_sport, "tcp", "unfiltered", "reset", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
+                    elif self.scan_type == "W":
+                        if r_flags & 0x04:
+                            state = "open" if r_win > 0 else "closed"
+                            results[r_sport] = PortResult(r_sport, "tcp", state, "reset", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
+
+            for dport in ports:
+                if dport not in results:
+                    svc = lookup_service(dport, "tcp")
+                    if self.scan_type in {"F", "N", "X"}:
+                        results[dport] = PortResult(dport, "tcp", "open|filtered", "no-response", svc)
+                    else:
+                        results[dport] = PortResult(dport, "tcp", "filtered", "no-response", svc)
+            return list(results.values())
+
+        return await loop.run_in_executor(None, _raw_batch)
+
+    async def scan_udp_port(
+        self, ip: str, port: int, rtt_est: AdaptiveRTT
+    ) -> PortResult:
+        await self.rate_limiter.acquire()
+        service = lookup_service(port, "udp")
+        payload = udp_payload_for_port(port)
+        loop = asyncio.get_running_loop()
+
+        def _sync_udp() -> PortResult:
+            family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
+                s.settimeout(rtt_est.timeout)
+                t0 = time.monotonic()
+                try:
+                    s.sendto(payload, (ip, port))
+                    data, _ = s.recvfrom(2048)
+                    rtt = (time.monotonic() - t0) * 1000.0
+                    return PortResult(
+                        port=port,
+                        proto="udp",
+                        state="open",
+                        reason="udp-response",
+                        service=service,
+                        banner=data[:256].decode("utf-8", errors="replace").strip(),
+                        rtt_ms=round(rtt, 2),
+                    )
+                except (ConnectionRefusedError, ConnectionResetError):
+                    # Windows reports ICMP port-unreachable as a reset
+                    rtt = (time.monotonic() - t0) * 1000.0
+                    return PortResult(
+                        port=port,
+                        proto="udp",
+                        state="closed",
+                        reason="port-unreach",
+                        service=service,
+                        rtt_ms=round(rtt, 2),
+                    )
+                except socket.timeout:
+                    return PortResult(
+                        port=port,
+                        proto="udp",
+                        state="open|filtered",
+                        reason="no-response",
+                        service=service,
+                    )
+                except OSError:
+                    return PortResult(
+                        port=port,
+                        proto="udp",
+                        state="filtered",
+                        reason="icmp-unreach",
+                        service=service,
+                    )
+
+        return await loop.run_in_executor(None, _sync_udp)
+
+    def infer_os(self, ports: list[PortResult]) -> list[OSGuess]:
+        guesses: list[OSGuess] = []
+        ttls = [p.ttl for p in ports if p.ttl is not None]
+        banners = " ".join(p.banner + " " + p.version_string for p in ports).lower()
+
+        if "ubuntu" in banners:
+            guesses.append(OSGuess("Linux (Ubuntu)", 92, "Service banner"))
+        elif "debian" in banners:
+            guesses.append(OSGuess("Linux (Debian)", 92, "Service banner"))
+        elif "microsoft-iis" in banners or "ms-wbt-server" in [p.service for p in ports if p.state == "open"]:
+            guesses.append(OSGuess("Microsoft Windows", 90, "Service/port fingerprint"))
+        elif "darwin" in banners or "macos" in banners:
+            guesses.append(OSGuess("Apple macOS", 88, "Service banner"))
+
+        if ttls and not guesses:
+            avg_ttl = sum(ttls) / len(ttls)
+            if avg_ttl <= 64:
+                guesses.append(OSGuess("Linux / Unix / macOS (TTL ~64)", 75, f"Observed TTL={int(avg_ttl)}"))
+            elif avg_ttl <= 128:
+                guesses.append(OSGuess("Microsoft Windows (TTL ~128)", 75, f"Observed TTL={int(avg_ttl)}"))
+            else:
+                guesses.append(OSGuess("Cisco IOS / Solaris (TTL ~255)", 70, f"Observed TTL={int(avg_ttl)}"))
+
+        return guesses
+
+    async def reverse_dns(self, ip: str) -> str:
+        if not self.resolve_dns:
+            return ""
+        loop = asyncio.get_running_loop()
+        try:
+            lookup = loop.run_in_executor(self._dns_pool, socket.gethostbyaddr, ip)
+            return (await asyncio.wait_for(lookup, timeout=self.dns_timeout))[0]
+        except (OSError, UnicodeError, asyncio.TimeoutError):
+            return ""
+
+    async def scan_host(self, target_display: str, ip: str, port_map: dict[str, list[int]]) -> HostResult:
+        host_res = HostResult(target=target_display, ip=ip)
+        rtt_est = AdaptiveRTT(self.profile)
+
+        up, reason, latency = await self.discover_host(ip, self.profile.initial_timeout)
+        host_res.status = "up" if up else "down"
+        host_res.status_reason = reason
+        host_res.latency_ms = round(latency, 2) if latency is not None else None
+        if latency is not None:
+            rtt_est.update(latency / 1000.0)
+
+        hostname = target_display if target_display != ip else ""
+        if not hostname and up:
+            hostname = await self.reverse_dns(ip)
+        host_res.hostname = hostname
+
+        if not up or self.ping_only:
+            host_res.end_time = time.time()
+            return host_res
+
+        sem = self._sockets
+        all_results: list[PortResult] = []
+
+        # TCP Scan
+        tcp_ports = list(port_map.get("tcp", []))
+        if self.randomize_ports:
+            random.shuffle(tcp_ports)
+
+        if tcp_ports:
+            if self.use_raw:
+                all_results.extend(await self.scan_tcp_raw(ip, tcp_ports, rtt_est))
+            else:
+                async def _bounded_tcp(p: int) -> PortResult:
+                    async with sem:
+                        return await self.scan_tcp_connect(ip, p, rtt_est)
+
+                all_results.extend(await asyncio.gather(*(_bounded_tcp(p) for p in tcp_ports)))
+
+        # UDP Scan
+        udp_ports = list(port_map.get("udp", []))
+        if self.randomize_ports:
+            random.shuffle(udp_ports)
+        if udp_ports:
+            async def _bounded_udp(p: int) -> PortResult:
+                async with sem:
+                    return await self.scan_udp_port(ip, p, rtt_est)
+
+            all_results.extend(await asyncio.gather(*(_bounded_udp(p) for p in udp_ports)))
+
+        # Service & Version Detection (-sV) on open TCP ports
+        open_tcp = [r for r in all_results if r.proto == "tcp" and r.state == "open"]
+        if self.service_version and open_tcp:
+            async def _probe(r: PortResult) -> None:
+                async with sem:
+                    sinfo = await probe_service(ip, r.port, hostname, max(self.profile.initial_timeout, 1.5), r.service)
+                    r.service = sinfo["service"]
+                    r.product = sinfo["product"]
+                    r.version = sinfo["version"]
+                    r.extrainfo = sinfo["extrainfo"]
+                    r.banner = sinfo["banner"]
+                    r.tls = sinfo["tls"]
+
+            await asyncio.gather(*(_probe(r) for r in open_tcp))
+
+        # NSE-style Scripts (--script)
+        if self.scripts and open_tcp:
+            async def _run_scripts(r: PortResult) -> None:
+                for sname in self.scripts:
+                    fn, _ = BUILTIN_SCRIPTS[sname]
+                    async with sem:
+                        out = await fn(ip, r.port, hostname, r, max(self.profile.initial_timeout, 1.5))
+                    if out:
+                        r.scripts[sname] = out
+
+            await asyncio.gather(*(_run_scripts(r) for r in open_tcp))
+
+        # OS Detection (-O)
+        if self.os_detect:
+            host_res.os_guesses = self.infer_os(all_results)
+
+        all_results.sort(key=lambda r: (r.proto, r.port))
+        host_res.ports = all_results
+        host_res.end_time = time.time()
+        return host_res
+
+    async def run(self, targets: list[tuple[str, str]], port_map: dict[str, list[int]]) -> list[HostResult]:
+        if self.randomize_hosts:
+            targets = list(targets)
+            random.shuffle(targets)
+        self._sockets = asyncio.Semaphore(self.profile.concurrency)
+        hosts_gate = asyncio.Semaphore(self.profile.host_parallelism)
+        done = 0
+
+        async def _one(disp: str, ip: str) -> HostResult:
+            nonlocal done
+            async with hosts_gate:
+                result = await self.scan_host(disp, ip, port_map)
+            done += 1
+            if self.verbose:
+                print(f"[{done}/{len(targets)}] {ip} {result.status}", file=sys.stderr)
+            return result
+
+        return list(await asyncio.gather(*(_one(disp, ip) for disp, ip in targets)))

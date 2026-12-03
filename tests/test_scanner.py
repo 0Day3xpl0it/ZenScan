@@ -1,0 +1,102 @@
+import asyncio
+import socket
+import time
+
+from pymap import scanner as scanner_mod
+from pymap.scanner import PymapScanner
+from pymap.timing import TimingProfile
+
+
+def make(**kwargs):
+    s = PymapScanner(skip_discovery=kwargs.pop("skip_discovery", True), resolve_dns=kwargs.pop("resolve_dns", False), **kwargs)
+    # Windows takes about 2 s to report a refused connection
+    s.profile = TimingProfile("test", 100, 4.0, 4.0, 5.0, 0, 0.0)
+    return s
+
+
+def scan(s, tcp=(), udp=()):
+    port_map = {"tcp": list(tcp), "udp": list(udp)}
+    return asyncio.run(s.run([("127.0.0.1", "127.0.0.1")], port_map))[0]
+
+
+def test_open_and_closed(servers, closed_port):
+    host = scan(make(), tcp=[servers["http"], closed_port])
+    states = {p.port: p.state for p in host.ports}
+    assert states == {servers["http"]: "open", closed_port: "closed"}
+
+
+def test_filtered(monkeypatch):
+    async def never(*args, **kwargs):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(scanner_mod.asyncio, "open_connection", never)
+    s = make()
+    s.profile = TimingProfile("test", 10, 0.1, 0.1, 0.2, 0, 0.0)
+    assert scan(s, tcp=[9]).ports[0].state == "filtered"
+
+
+def test_version_detection(servers):
+    port = scan(make(service_version=True), tcp=[servers["http"]]).ports[0]
+    assert (port.service, port.product, port.version) == ("http", "nginx", "1.2.3")
+
+
+def test_scripts(servers, monkeypatch):
+    names = {"http": "http-title", "ftp": "ftp-anon", "redis": "redis-info", "smtp": "smtp-commands"}
+    for service, script in names.items():
+        monkeypatch.setattr(scanner_mod, "lookup_service", lambda p, proto="tcp", s=service: s)
+        port = scan(make(scripts=[script]), tcp=[servers[service]]).ports[0]
+        expected = {"http": "Test Page", "ftp": "Anonymous FTP", "redis": "7.0.0", "smtp": "PIPELINING, 8BITMIME"}
+        assert expected[service] in port.scripts[script]
+
+
+def test_banner_script_is_clean(servers):
+    port = scan(make(service_version=True, scripts=["banner"]), tcp=[servers["binary"]]).ports[0]
+    assert "junk" in port.scripts["banner"]
+    assert "\x00" not in port.scripts["banner"]
+
+
+def test_slow_reverse_dns_does_not_stall(monkeypatch):
+    def slow(ip):
+        time.sleep(2)
+        raise socket.herror
+
+    async def fake_connect(ip, port):
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(scanner_mod.socket, "gethostbyaddr", slow)
+    monkeypatch.setattr(scanner_mod.asyncio, "open_connection", fake_connect)
+    monkeypatch.setattr(scanner_mod, "is_icmp_capable", lambda: False)
+    s = make(skip_discovery=False, resolve_dns=True, ping_only=True, dns_timeout=0.2)
+    targets = [(f"127.0.0.{i}", f"127.0.0.{i}") for i in range(1, 51)]
+    start = time.monotonic()
+    hosts = asyncio.run(s.run(targets, {}))
+    assert time.monotonic() - start < 15
+    assert all(h.status == "up" and h.latency_ms < 500 for h in hosts)
+
+
+def test_discovery_finds_host(servers):
+    s = make(skip_discovery=False, ping_only=True, discovery_tcp_ports=[servers["http"]])
+    assert scan(s).status == "up"
+
+
+def test_overrides_keep_parallelism():
+    s = PymapScanner(timing=2, max_retries=5, scan_delay=0)
+    assert (s.profile.host_parallelism, s.profile.max_retries) == (8, 5)
+
+
+def test_udp_open(udp_echo):
+    assert scan(make(udp_scan=True), udp=[udp_echo]).ports[0].state == "open"
+
+
+def test_udp_closed(closed_udp_port):
+    import sys
+
+    state = scan(make(udp_scan=True), udp=[closed_udp_port]).ports[0].state
+    # unconnected UDP sockets only learn of ICMP unreachable on Windows
+    assert state == ("closed" if sys.platform == "win32" else "open|filtered")
+
+
+def test_discovery_sees_refused_host_on_default_timing(closed_port):
+    """A host that only refuses connections is up, even where refusal is slow."""
+    s = PymapScanner(ping_only=True, resolve_dns=False, discovery_tcp_ports=[closed_port])
+    assert scan(s).status == "up"
