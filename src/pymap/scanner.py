@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import random
 import socket
@@ -73,6 +74,7 @@ class PymapScanner:
         self._dns_pool = ThreadPoolExecutor(max_workers=DNS_WORKERS, thread_name_prefix="pymap-dns")
         self._dns_slots = asyncio.Semaphore(DNS_WORKERS)
         self._sockets = asyncio.Semaphore(self.profile.concurrency)
+        self._pacing: dict[str, tuple[asyncio.Lock, list[float]]] = {}
 
         # Check privilege for raw-socket scan types
         raw_modes = {"S", "F", "N", "X", "A", "W"}
@@ -89,6 +91,35 @@ class PymapScanner:
                 raise PermissionError(
                     f"Scan type -s{self.scan_type} requires root privileges (CAP_NET_RAW)."
                 )
+
+    @contextlib.asynccontextmanager
+    async def _probe_slot(self, ip: str):
+        """Hold a socket slot for one probe, honouring the rate limit and scan delay.
+
+        The delay is the gap between successive probes to the same host. No socket
+        slot is held while waiting for it, so a paced host cannot starve others.
+        """
+        delay = self.profile.scan_delay
+        if delay > 0:
+            lock, last = self._pacing.setdefault(ip, (asyncio.Lock(), [time.monotonic()]))
+            async with lock:
+                await asyncio.sleep(max(0.0, last[0] + delay - time.monotonic()))
+                await self._take_socket()
+                last[0] = time.monotonic()
+        else:
+            await self._take_socket()
+        try:
+            yield
+        finally:
+            self._sockets.release()
+
+    async def _take_socket(self) -> None:
+        await self._sockets.acquire()
+        try:
+            await self.rate_limiter.acquire()
+        except BaseException:
+            self._sockets.release()
+            raise
 
     async def discover_host(self, ip: str, timeout: float) -> tuple[bool, str, float | None]:
         """Determine if host is up via ICMP (if root) or TCP connect probes."""
@@ -108,9 +139,8 @@ class PymapScanner:
         tcp_timeout = max(timeout, MIN_DISCOVERY_TIMEOUT)
 
         async def _tcp_probe(port: int) -> tuple[bool, str, float | None]:
-            # Same socket budget and rate limit as the port scan; time starts after both
-            async with self._sockets:
-                await self.rate_limiter.acquire()
+            # Same socket budget, rate limit and pacing as the port scan; time starts after them
+            async with self._probe_slot(ip):
                 t0 = time.monotonic()
                 try:
                     _, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=tcp_timeout)
@@ -132,7 +162,6 @@ class PymapScanner:
         # Slow templates (-T0..-T2) probe one port at a time
         if self.profile.scan_delay > 0:
             for port in self.discovery_tcp_ports:
-                await asyncio.sleep(self.profile.scan_delay)
                 result = await _tcp_probe(port)
                 if result[0]:
                     return result
@@ -184,55 +213,53 @@ class PymapScanner:
         last_reason = "no-response"
 
         for _ in range(attempts):
-            await self.rate_limiter.acquire()
-            if self.profile.scan_delay > 0:
-                await asyncio.sleep(self.profile.scan_delay)
-            t0 = time.monotonic()
-            writer: asyncio.StreamWriter | None = None
-            try:
-                _, writer = await asyncio.wait_for(
-                    asyncio.open_connection(ip, port),
-                    timeout=rtt_est.timeout,
-                )
-                rtt = (time.monotonic() - t0) * 1000.0
-                rtt_est.update(rtt / 1000.0)
-                return PortResult(
-                    port=port,
-                    proto="tcp",
-                    state="open",
-                    reason="syn-ack",
-                    service=service,
-                    rtt_ms=round(rtt, 2),
-                )
-            except ConnectionRefusedError:
-                rtt = (time.monotonic() - t0) * 1000.0
-                rtt_est.update(rtt / 1000.0)
-                return PortResult(
-                    port=port,
-                    proto="tcp",
-                    state="closed",
-                    reason="conn-refused",
-                    service=service,
-                    rtt_ms=round(rtt, 2),
-                )
-            except asyncio.TimeoutError:
-                last_reason = "no-response"
-            except OSError as exc:
-                last_reason = f"host-unreach({exc.errno})"
-                return PortResult(
-                    port=port,
-                    proto="tcp",
-                    state="filtered",
-                    reason=last_reason,
-                    service=service,
-                )
-            finally:
-                if writer:
-                    writer.close()
-                    try:
-                        await writer.wait_closed()
-                    except Exception:
-                        pass
+            async with self._probe_slot(ip):
+                t0 = time.monotonic()
+                writer: asyncio.StreamWriter | None = None
+                try:
+                    _, writer = await asyncio.wait_for(
+                        asyncio.open_connection(ip, port),
+                        timeout=rtt_est.timeout,
+                    )
+                    rtt = (time.monotonic() - t0) * 1000.0
+                    rtt_est.update(rtt / 1000.0)
+                    return PortResult(
+                        port=port,
+                        proto="tcp",
+                        state="open",
+                        reason="syn-ack",
+                        service=service,
+                        rtt_ms=round(rtt, 2),
+                    )
+                except ConnectionRefusedError:
+                    rtt = (time.monotonic() - t0) * 1000.0
+                    rtt_est.update(rtt / 1000.0)
+                    return PortResult(
+                        port=port,
+                        proto="tcp",
+                        state="closed",
+                        reason="conn-refused",
+                        service=service,
+                        rtt_ms=round(rtt, 2),
+                    )
+                except asyncio.TimeoutError:
+                    last_reason = "no-response"
+                except OSError as exc:
+                    last_reason = f"host-unreach({exc.errno})"
+                    return PortResult(
+                        port=port,
+                        proto="tcp",
+                        state="filtered",
+                        reason=last_reason,
+                        service=service,
+                    )
+                finally:
+                    if writer:
+                        writer.close()
+                        try:
+                            await writer.wait_closed()
+                        except Exception:
+                            pass
 
         return PortResult(
             port=port,
@@ -457,11 +484,9 @@ class PymapScanner:
             if self.use_raw:
                 all_results.extend(await self.scan_tcp_raw(ip, tcp_ports, rtt_est))
             else:
-                async def _bounded_tcp(p: int) -> PortResult:
-                    async with sem:
-                        return await self.scan_tcp_connect(ip, p, rtt_est)
-
-                all_results.extend(await asyncio.gather(*(_bounded_tcp(p) for p in tcp_ports)))
+                all_results.extend(
+                    await asyncio.gather(*(self.scan_tcp_connect(ip, p, rtt_est) for p in tcp_ports))
+                )
 
         # UDP Scan
         udp_ports = list(port_map.get("udp", []))
@@ -516,6 +541,7 @@ class PymapScanner:
             random.shuffle(targets)
         self._sockets = asyncio.Semaphore(self.profile.concurrency)
         self._dns_slots = asyncio.Semaphore(DNS_WORKERS)
+        self._pacing = {}
         hosts_gate = asyncio.Semaphore(self.profile.host_parallelism)
         done = 0
 

@@ -21,6 +21,7 @@ Scripts: http-title, http-headers, banner, ftp-anon, redis-info, ssl-cert, smtp-
 
 - One connection budget (set by `-T`) is shared by all hosts, including discovery probes.
 - `-T0` to `-T2` send discovery probes one at a time.
+- The scan delay (`-T0` to `-T2`, `--scan-delay`) is the gap between port probes to the same host. `--max-rate` is the limit across all hosts. Neither covers `-sV` or script connections.
 - Control characters are removed from every report format.
 - Ctrl-C exits with code 130.
 - One run covers at most 65536 targets; `--exclude` accepts CIDRs of any size.

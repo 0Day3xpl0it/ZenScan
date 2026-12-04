@@ -155,3 +155,21 @@ def test_queued_reverse_dns_lookups_keep_their_names(monkeypatch):
         return await asyncio.gather(*(s.reverse_dns(f"10.0.0.{i}") for i in range(60)))
 
     assert all(asyncio.run(go()))
+
+
+def test_scan_delay_spaces_tcp_probes_per_host(monkeypatch):
+    times: dict[str, list[float]] = {}
+
+    async def fake_connect(ip, port):
+        times.setdefault(ip, []).append(time.monotonic())
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(scanner_mod.asyncio, "open_connection", fake_connect)
+    s = make()
+    s.profile = TimingProfile("test", 100, 1.0, 1.0, 1.0, 0, 0.1)
+    start = time.monotonic()
+    asyncio.run(s.run([("a", "127.0.0.1"), ("b", "127.0.0.2")], {"tcp": list(range(1, 6))}))
+    for seen in times.values():
+        assert len(seen) == 5
+        assert min(b - a for a, b in zip(seen, seen[1:])) >= 0.07
+    assert time.monotonic() - start < 0.9  # hosts are paced side by side
