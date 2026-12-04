@@ -354,7 +354,6 @@ class PymapScanner:
     async def scan_udp_port(
         self, ip: str, port: int, rtt_est: AdaptiveRTT
     ) -> PortResult:
-        await self.rate_limiter.acquire()
         service = lookup_service(port, "udp")
         payload = udp_payload_for_port(port)
         loop = asyncio.get_running_loop()
@@ -405,7 +404,8 @@ class PymapScanner:
                         service=service,
                     )
 
-        return await loop.run_in_executor(None, _sync_udp)
+        async with self._probe_slot(ip):
+            return await loop.run_in_executor(None, _sync_udp)
 
     def infer_os(self, ports: list[PortResult]) -> list[OSGuess]:
         guesses: list[OSGuess] = []
@@ -493,11 +493,9 @@ class PymapScanner:
         if self.randomize_ports:
             random.shuffle(udp_ports)
         if udp_ports:
-            async def _bounded_udp(p: int) -> PortResult:
-                async with sem:
-                    return await self.scan_udp_port(ip, p, rtt_est)
-
-            all_results.extend(await asyncio.gather(*(_bounded_udp(p) for p in udp_ports)))
+            all_results.extend(
+                await asyncio.gather(*(self.scan_udp_port(ip, p, rtt_est) for p in udp_ports))
+            )
 
         # Service & Version Detection (-sV) on open TCP ports
         open_tcp = [r for r in all_results if r.proto == "tcp" and r.state == "open"]

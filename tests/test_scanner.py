@@ -173,3 +173,12 @@ def test_scan_delay_spaces_tcp_probes_per_host(monkeypatch):
         assert len(seen) == 5
         assert min(b - a for a, b in zip(seen, seen[1:])) >= 0.07
     assert time.monotonic() - start < 0.9  # hosts are paced side by side
+
+
+def test_scan_delay_spaces_udp_probes(udp_echo):
+    s = make(udp_scan=True)
+    s.profile = TimingProfile("test", 100, 1.0, 1.0, 1.0, 0, 0.1)
+    start = time.monotonic()
+    ports = scan(s, udp=[udp_echo] * 4).ports
+    assert time.monotonic() - start >= 0.35
+    assert [p.state for p in ports] == ["open"] * 4
