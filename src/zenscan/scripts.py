@@ -200,7 +200,7 @@ async def script_smtp_commands(ip: str, port: int, hostname: str, pr: PortResult
     try:
         reader, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=timeout)
         await asyncio.wait_for(reader.readline(), timeout=timeout)
-        writer.write(b"EHLO pymap.local\r\n")
+        writer.write(b"EHLO zenscan.local\r\n")
         await writer.drain()
         commands: list[str] = []
         for _ in range(50):

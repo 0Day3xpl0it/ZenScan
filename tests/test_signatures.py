@@ -1,6 +1,6 @@
 import pytest
 
-from pymap.signatures import match_service_signature
+from zenscan.signatures import match_service_signature
 
 
 @pytest.mark.parametrize("data,expected", [

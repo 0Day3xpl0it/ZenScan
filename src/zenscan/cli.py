@@ -11,15 +11,15 @@ from datetime import datetime, timezone
 from . import __version__
 from .output import format_greppable, format_json, format_normal, format_xml
 from .ports import parse_port_spec
-from .scanner import PymapScanner
+from .scanner import ZenScanner
 from .scripts import resolve_scripts
 from .targets import collect_targets
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="pymap",
-        description="pymap - Advanced Asynchronous Python Port & Network Scanner",
+        prog="zenscan",
+        description="ZenScan - asynchronous port and network scanner",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("targets", nargs="*", help="Target hosts, IPs, CIDRs, or ranges (e.g. 192.168.1.0/24)")
@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", action="store_true", help="Display the reason a port is in a particular state")
     p.add_argument("--open", action="store_true", help="Only show open (or possibly open) ports")
     p.add_argument("-v", "--verbose", action="count", default=0, help="Increase verbosity level")
-    p.add_argument("-V", "--version", action="version", version=f"pymap {__version__}")
+    p.add_argument("-V", "--version", action="version", version=f"ZenScan {__version__}")
 
     return p
 
@@ -82,10 +82,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_scan(parser, args, argv)
     except (ValueError, OSError) as exc:
-        print(f"pymap: error: {exc}", file=sys.stderr)
+        print(f"zenscan: error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print("pymap: interrupted", file=sys.stderr)
+        print("zenscan: interrupted", file=sys.stderr)
         return 130
 
 
@@ -132,7 +132,7 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
 
     scripts = resolve_scripts(args.script, default_scripts=args.sC)
 
-    scanner = PymapScanner(
+    scanner = ZenScanner(
         scan_type=scan_type,
         udp_scan=include_udp,
         timing=args.T,
@@ -171,7 +171,7 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
         )
         _safe_print(normal_out)
     except Exception as exc:
-        print(f"pymap: could not produce the normal report: {exc}", file=sys.stderr)
+        print(f"zenscan: could not produce the normal report: {exc}", file=sys.stderr)
         status = 1
 
     # Each report is written on its own so one failure cannot lose the others
@@ -189,7 +189,7 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
         except Exception as exc:
-            print(f"pymap: could not write {path}: {exc}", file=sys.stderr)
+            print(f"zenscan: could not write {path}: {exc}", file=sys.stderr)
             status = 1
     return status
 

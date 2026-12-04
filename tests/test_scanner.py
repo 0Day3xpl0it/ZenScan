@@ -6,14 +6,14 @@ import time
 
 import pytest
 
-from pymap import scanner as scanner_mod
-from pymap.output import format_normal
-from pymap.scanner import PymapScanner
-from pymap.timing import TimingProfile
+from zenscan import scanner as scanner_mod
+from zenscan.output import format_normal
+from zenscan.scanner import ZenScanner
+from zenscan.timing import TimingProfile
 
 
 def make(**kwargs):
-    s = PymapScanner(skip_discovery=kwargs.pop("skip_discovery", True), resolve_dns=kwargs.pop("resolve_dns", False), **kwargs)
+    s = ZenScanner(skip_discovery=kwargs.pop("skip_discovery", True), resolve_dns=kwargs.pop("resolve_dns", False), **kwargs)
     # Windows takes about 2 s to report a refused connection
     s.profile = TimingProfile("test", 100, 4.0, 4.0, 5.0, 0, 0.0)
     return s
@@ -85,7 +85,7 @@ def test_discovery_finds_host(servers):
 
 
 def test_overrides_keep_parallelism():
-    s = PymapScanner(timing=2, max_retries=5, scan_delay=0)
+    s = ZenScanner(timing=2, max_retries=5, scan_delay=0)
     assert (s.profile.host_parallelism, s.profile.max_retries) == (8, 5)
 
 
@@ -100,7 +100,7 @@ def test_udp_closed(closed_udp_port):
 
 def test_discovery_sees_refused_host_on_default_timing(closed_port):
     """A host that only refuses connections is up, even where refusal is slow."""
-    s = PymapScanner(ping_only=True, resolve_dns=False, discovery_tcp_ports=[closed_port])
+    s = ZenScanner(ping_only=True, resolve_dns=False, discovery_tcp_ports=[closed_port])
     host = scan(s)
     assert host.status == "up"
     if scanner_mod.REFUSAL_IS_DELAYED and host.status_reason.startswith("reset"):
@@ -277,8 +277,8 @@ def test_connection_budget_fits_the_descriptor_limit(monkeypatch):
             return (256, 4096)
 
     monkeypatch.setattr(scanner_mod, "resource", Limit)
-    assert PymapScanner(timing=4).profile.concurrency == 192
-    assert PymapScanner(timing=2).profile.concurrency == 25
+    assert ZenScanner(timing=4).profile.concurrency == 192
+    assert ZenScanner(timing=2).profile.concurrency == 25
 
 
 @pytest.mark.parametrize("on_linux", [False, True])
@@ -286,5 +286,5 @@ def test_raw_scan_needs_linux_and_root(monkeypatch, on_linux):
     monkeypatch.setattr(scanner_mod, "RAW_SUPPORTED", on_linux)
     monkeypatch.setattr(scanner_mod, "is_privileged", lambda: not on_linux)
     with pytest.raises(PermissionError, match="root" if on_linux else "Linux"):
-        PymapScanner(scan_type="F")
-    assert PymapScanner(scan_type="S").scan_type == "T"
+        ZenScanner(scan_type="F")
+    assert ZenScanner(scan_type="S").scan_type == "T"

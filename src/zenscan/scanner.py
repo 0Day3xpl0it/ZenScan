@@ -77,7 +77,7 @@ def descriptor_cap(wanted: int) -> int:
     return max(1, min(wanted, soft - SPARE_DESCRIPTORS if soft > 2 * SPARE_DESCRIPTORS else soft // 2))
 
 
-class PymapScanner:
+class ZenScanner:
     def __init__(
         self,
         scan_type: str = "T",
@@ -124,7 +124,7 @@ class PymapScanner:
         self.verbose = verbose
         self.resolve_dns = resolve_dns
         self.dns_timeout = dns_timeout
-        self._dns_pool = ThreadPoolExecutor(max_workers=DNS_WORKERS, thread_name_prefix="pymap-dns")
+        self._dns_pool = ThreadPoolExecutor(max_workers=DNS_WORKERS, thread_name_prefix="zenscan-dns")
         self._dns_slots = asyncio.Semaphore(DNS_WORKERS)
         self._dns_finished = 0
         self._sockets = asyncio.Semaphore(self.profile.concurrency)
@@ -389,7 +389,7 @@ class PymapScanner:
                 rs.sendto(segment, (ip, 0))
 
             # Replies are read while probes are still going out, or the buffer overflows
-            reader = threading.Thread(target=receive, name="pymap-raw", daemon=True)
+            reader = threading.Thread(target=receive, name="zenscan-raw", daemon=True)
             reader.start()
             try:
                 for index, dport in enumerate(ports):
@@ -677,7 +677,7 @@ class PymapScanner:
                 try:
                     result = await self.scan_host(disp, ip, port_map)
                 except OSError as exc:
-                    print(f"pymap: could not scan {ip}: {exc}", file=sys.stderr)
+                    print(f"zenscan: could not scan {ip}: {exc}", file=sys.stderr)
                     result = HostResult(target=disp, ip=ip, status="error", status_reason=str(exc))
                     result.end_time = time.time()
             done += 1

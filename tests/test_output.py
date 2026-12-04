@@ -2,8 +2,8 @@ import json
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-from pymap.models import HostResult, PortResult
-from pymap.output import format_greppable, format_json, format_normal, format_xml
+from zenscan.models import HostResult, PortResult
+from zenscan.output import format_greppable, format_json, format_normal, format_xml
 
 DIRTY = "a\x00\x81\x1b\ud800b"
 

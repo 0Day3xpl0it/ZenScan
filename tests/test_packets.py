@@ -1,7 +1,7 @@
 import socket
 import struct
 
-from pymap.packets import build_icmp_echo, build_tcp_segment, internet_checksum
+from zenscan.packets import build_icmp_echo, build_tcp_segment, internet_checksum
 
 
 def test_checksum_known_vector():

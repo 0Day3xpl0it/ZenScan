@@ -9,9 +9,9 @@ import sys
 
 import pytest
 
-from pymap import scanner as scanner_mod
-from pymap.scanner import PymapScanner
-from pymap.timing import AdaptiveRTT
+from zenscan import scanner as scanner_mod
+from zenscan.scanner import ZenScanner
+from zenscan.timing import AdaptiveRTT
 
 
 class FakeRawSocket:
@@ -48,7 +48,7 @@ class FakeRawSocket:
 
 
 def run_fake(monkeypatch, scan_type, flags, ports, **kwargs):
-    s = PymapScanner(resolve_dns=False, **kwargs)
+    s = ZenScanner(resolve_dns=False, **kwargs)
     s.scan_type = scan_type
     fake = FakeRawSocket(flags)
     monkeypatch.setattr(s, "_open_raw_socket", lambda: fake)
@@ -95,7 +95,7 @@ needs_root_linux = pytest.mark.skipif(
 def test_real_raw_scan_of_many_ports(servers, scan_type, open_state):
     listener = servers["http"]
     ports = sorted(set(range(1, 5001)) | {listener})
-    s = PymapScanner(scan_type=scan_type, skip_discovery=True, resolve_dns=False)
+    s = ZenScanner(scan_type=scan_type, skip_discovery=True, resolve_dns=False)
     host = asyncio.run(s.run([("127.0.0.1", "127.0.0.1")], {"tcp": ports}))[0]
     states = {p.port: p.state for p in host.ports}
     assert host.status == "up" and states[listener] == open_state

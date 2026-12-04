@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from pymap import cli
+from zenscan import cli
 
 
 def run(tmp_path, port, extra=()):
@@ -39,12 +39,12 @@ def test_one_failing_format_keeps_the_rest(tmp_path, servers, monkeypatch, capsy
 def test_bad_target(capsys):
     assert cli.main(["no-such-host.invalid"]) == 2
     err = capsys.readouterr().err
-    assert "pymap: error" in err and "Traceback" not in err
+    assert "zenscan: error" in err and "Traceback" not in err
 
 
 def test_raw_scan_without_privilege(monkeypatch, capsys):
-    monkeypatch.setattr("pymap.scanner.RAW_SUPPORTED", True)
-    monkeypatch.setattr("pymap.scanner.is_privileged", lambda: False)
+    monkeypatch.setattr("zenscan.scanner.RAW_SUPPORTED", True)
+    monkeypatch.setattr("zenscan.scanner.is_privileged", lambda: False)
     assert cli.main(["127.0.0.1", "-sF", "-p", "80"]) == 2
     assert "requires root" in capsys.readouterr().err
 

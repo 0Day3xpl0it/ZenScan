@@ -65,7 +65,7 @@ async def probe_service(
         # 3. Active protocol probes when passive banner was empty or unmatched
         probes: list[bytes] = []
         if port in {80, 8000, 8008, 8080, 8081, 8888, 3000, 5000, 9000, 9090, 9200}:
-            probes.append(f"GET / HTTP/1.1\r\nHost: {hostname or ip}\r\nConnection: close\r\nUser-Agent: pymap/{__version__}\r\n\r\n".encode())
+            probes.append(f"GET / HTTP/1.1\r\nHost: {hostname or ip}\r\nConnection: close\r\nUser-Agent: ZenScan/{__version__}\r\n\r\n".encode())
         elif port == 6379:
             probes.append(b"PING\r\n")
         elif port == 11211:

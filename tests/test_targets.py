@@ -1,6 +1,6 @@
 import pytest
 
-from pymap.targets import collect_targets, expand_target_spec
+from zenscan.targets import collect_targets, expand_target_spec
 
 
 @pytest.mark.parametrize("spec,count", [("192.168.1.0/24", 254), ("10.0.0.5/32", 1), ("10.0.0.0/31", 2)])

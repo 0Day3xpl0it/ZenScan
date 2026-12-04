@@ -1,7 +1,7 @@
 import pytest
 
-from pymap.ports import parse_port_spec
-from pymap.services import TOP_PORTS_UDP
+from zenscan.ports import parse_port_spec
+from zenscan.services import TOP_PORTS_UDP
 
 
 def test_lists_ranges_and_prefixes():

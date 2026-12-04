@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from pymap.timing import TIMING_PROFILES, AdaptiveRTT, TokenBucketRateLimiter
+from zenscan.timing import TIMING_PROFILES, AdaptiveRTT, TokenBucketRateLimiter
 
 
 def test_rtt_estimator():

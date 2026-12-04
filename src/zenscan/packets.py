@@ -85,7 +85,7 @@ def build_tcp_segment(
     return tcp_hdr + options
 
 
-def build_icmp_echo(ident: int, seq: int = 1, payload: bytes = b"pymap-ping") -> bytes:
+def build_icmp_echo(ident: int, seq: int = 1, payload: bytes = b"zenscan-ping") -> bytes:
     hdr = struct.pack("!BBHHH", 8, 0, 0, ident, seq)
     csum = internet_checksum(hdr + payload)
     return struct.pack("!BBHHH", 8, 0, csum, ident, seq) + payload

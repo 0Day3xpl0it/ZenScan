@@ -25,20 +25,20 @@ def format_normal(
             min((h.start_time for h in hosts), default=datetime.now().timestamp()), timezone.utc
         )
     started = started_at.strftime("%Y-%m-%d %H:%M UTC")
-    lines.append(f"Starting pymap {__version__} at {started}")
+    lines.append(f"Starting ZenScan {__version__} at {started}")
 
     up_count = 0
     for h in hosts:
         shown = [p for p in h.ports if p.state in {"open", "open|filtered", "unfiltered"}]
         if h.status == "error":
-            lines.append(f"\nPymap scan report for {h.ip}")
+            lines.append(f"\nZenScan scan report for {h.ip}")
             lines.append(f"Could not scan host ({one_line(h.status_reason)}).")
             continue
         if open_only and not ping_only and not shown:
             up_count += h.status != "down"
             continue
         label = f"{one_line(h.hostname)} ({h.ip})" if h.hostname and h.hostname != h.ip else h.ip
-        lines.append(f"\nPymap scan report for {label}")
+        lines.append(f"\nZenScan scan report for {label}")
         if h.status == "down":
             lines.append(f"Host is down ({h.status_reason}).")
             continue
@@ -80,14 +80,14 @@ def format_normal(
                 lines.append(f"  {g.name} ({g.accuracy}% - {g.evidence})")
 
     lines.append(
-        f"\nPymap done: {len(hosts)} IP address(es) ({up_count} host(s) up) scanned in {elapsed:.2f} seconds"
+        f"\nZenScan done: {len(hosts)} IP address(es) ({up_count} host(s) up) scanned in {elapsed:.2f} seconds"
     )
     return clean_text("\n".join(lines))
 
 
 def format_json(hosts: list[HostResult], elapsed: float, args_str: str) -> str:
     payload = {
-        "scanner": "pymap",
+        "scanner": "zenscan",
         "version": __version__,
         "args": args_str,
         "elapsed_seconds": round(elapsed, 3),
@@ -138,7 +138,7 @@ def _clean_strings(value: object) -> object:
 
 
 def format_xml(hosts: list[HostResult], elapsed: float, args_str: str) -> str:
-    root = ET.Element("nmaprun", scanner="pymap", args=clean_text(args_str), version=__version__)
+    root = ET.Element("nmaprun", scanner="zenscan", args=clean_text(args_str), version=__version__)
     for h in hosts:
         host_el = ET.SubElement(root, "host")
         ET.SubElement(host_el, "status", state=h.status, reason=h.status_reason)
@@ -166,7 +166,7 @@ def format_xml(hosts: list[HostResult], elapsed: float, args_str: str) -> str:
 
 
 def format_greppable(hosts: list[HostResult]) -> str:
-    lines: list[str] = [f"# pymap {__version__} greppable output"]
+    lines: list[str] = [f"# ZenScan {__version__} greppable output"]
     for h in hosts:
         hn = f" ({one_line(h.hostname)})" if h.hostname else ""
         lines.append(f"Host: {h.ip}{hn}\tStatus: {h.status.capitalize()}")
