@@ -33,3 +33,16 @@ def test_start_time_is_the_start():
     host = dirty_host()
     host.start_time = when.timestamp()
     assert "at 2020-01-02 03:04 UTC" in format_normal([host], 99.0)
+
+
+def test_open_keeps_possibly_open_ports_and_drops_empty_hosts():
+    states = ("open|filtered", "unfiltered", "closed")
+    some = HostResult(target="a", ip="10.0.0.1", status="up")
+    some.ports = [PortResult(i, "udp", s, "r", service="x") for i, s in enumerate(states, 1)]
+    none = HostResult(target="b", ip="10.0.0.2", status="up")
+    none.ports = [PortResult(9, "tcp", "closed", "r", service="x")]
+    text = format_normal([some, none], 1.0, open_only=True)
+    assert "1/udp" in text and "2/udp" in text and "3/udp" not in text
+    assert "10.0.0.2" not in text and "(2 host(s) up)" in text
+    assert "10.0.0.2" in format_normal([some, none], 1.0)
+    assert "10.0.0.2" in format_normal([none], 1.0, open_only=True, ping_only=True)

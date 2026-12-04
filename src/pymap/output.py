@@ -30,6 +30,10 @@ def format_normal(
 
     up_count = 0
     for h in hosts:
+        shown = [p for p in h.ports if p.state in {"open", "open|filtered", "unfiltered"}]
+        if open_only and not ping_only and not shown:
+            up_count += h.status != "down"
+            continue
         label = f"{h.hostname} ({h.ip})" if h.hostname and h.hostname != h.ip else h.ip
         lines.append(f"\nPymap scan report for {label}")
         if h.status == "down":
@@ -41,7 +45,6 @@ def format_normal(
         if ping_only:
             continue
 
-        shown = [p for p in h.ports if (p.state == "open" if open_only else p.state in {"open", "open|filtered", "unfiltered"})]
         suppressed = len(h.ports) - len(shown)
         if suppressed > 0:
             lines.append(f"Not shown: {suppressed} closed/filtered ports")
