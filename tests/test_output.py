@@ -46,3 +46,16 @@ def test_open_keeps_possibly_open_ports_and_drops_empty_hosts():
     assert "10.0.0.2" not in text and "(2 host(s) up)" in text
     assert "10.0.0.2" in format_normal([some, none], 1.0)
     assert "10.0.0.2" in format_normal([none], 1.0, open_only=True, ping_only=True)
+
+
+def test_json_removes_control_characters():
+    bad = "a\x1b\x00b"
+    host = HostResult(target=bad, ip="10.0.0.1", status="up", hostname=bad)
+    port = PortResult(80, "tcp", "open", "syn-ack", service=bad, product=bad, version=bad, extrainfo=bad)
+    port.scripts = {"banner": bad + "\nnext"}
+    host.ports = [port]
+    data = json.loads(format_json([host], 1.0, bad))
+    out = data["hosts"][0]
+    p = out["ports"][0]
+    assert {data["args"], out["target"], out["hostname"], p["service"], p["product"], p["version"], p["extrainfo"]} == {"ab"}
+    assert p["scripts"] == {"banner": "ab\nnext"}

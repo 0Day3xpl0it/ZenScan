@@ -120,7 +120,18 @@ def format_json(hosts: list[HostResult], elapsed: float, args_str: str) -> str:
             for h in hosts
         ],
     }
-    return json.dumps(payload, indent=2)
+    return json.dumps(_clean_strings(payload), indent=2)
+
+
+def _clean_strings(value: object) -> object:
+    """Apply clean_text to every string, including dictionary keys."""
+    if isinstance(value, str):
+        return clean_text(value)
+    if isinstance(value, dict):
+        return {_clean_strings(k): _clean_strings(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean_strings(v) for v in value]
+    return value
 
 
 def format_xml(hosts: list[HostResult], elapsed: float, args_str: str) -> str:
