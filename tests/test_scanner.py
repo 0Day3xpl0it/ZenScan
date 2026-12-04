@@ -90,11 +90,8 @@ def test_udp_open(udp_echo):
 
 
 def test_udp_closed(closed_udp_port):
-    import sys
-
     state = scan(make(udp_scan=True), udp=[closed_udp_port]).ports[0].state
-    # unconnected UDP sockets only learn of ICMP unreachable on Windows
-    assert state == ("closed" if sys.platform == "win32" else "open|filtered")
+    assert state == "closed"
 
 
 def test_discovery_sees_refused_host_on_default_timing(closed_port):

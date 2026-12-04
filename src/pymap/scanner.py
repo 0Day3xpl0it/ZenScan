@@ -365,8 +365,11 @@ class PymapScanner:
                 s.settimeout(rtt_est.timeout)
                 t0 = time.monotonic()
                 try:
-                    s.sendto(payload, (ip, port))
-                    data, _ = s.recvfrom(2048)
+                    # A connected socket is told about ICMP port-unreachable on every
+                    # platform, and only accepts replies from the scanned peer
+                    s.connect((ip, port))
+                    s.send(payload)
+                    data = s.recv(2048)
                     rtt = (time.monotonic() - t0) * 1000.0
                     return PortResult(
                         port=port,
