@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import os
 import random
 import socket
@@ -20,6 +21,11 @@ from .scripts import BUILTIN_SCRIPTS
 from .services import lookup_service
 from .timing import TIMING_PROFILES, AdaptiveRTT, TimingProfile, TokenBucketRateLimiter
 
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
+
 
 # Windows retries a refused connect for about 2 s before reporting it
 REFUSAL_IS_DELAYED = os.name == "nt"
@@ -27,6 +33,42 @@ MIN_DISCOVERY_TIMEOUT = 2.5 if REFUSAL_IS_DELAYED else 0.0
 
 
 DNS_WORKERS = 16
+
+# Errors that say this computer ran out of something. They tell us nothing about the target.
+LOCAL_ERRNOS = {
+    code
+    for name in ("EMFILE", "ENFILE", "ENOBUFS", "ENOMEM", "WSAEMFILE", "WSAENOBUFS")
+    if (code := getattr(errno, name, None)) is not None
+}
+LOCAL_RETRIES = 5
+# Descriptors kept free for DNS, reports and the interpreter
+SPARE_DESCRIPTORS = 64
+
+
+def is_local_error(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and exc.errno in LOCAL_ERRNOS
+
+
+async def retry_local(operation):
+    """Await operation(), retrying with a growing pause while a local resource is short."""
+    for attempt in range(1, LOCAL_RETRIES):
+        try:
+            return await operation()
+        except OSError as exc:
+            if not is_local_error(exc):
+                raise
+            await asyncio.sleep(0.1 * attempt)
+    return await operation()
+
+
+def descriptor_cap(wanted: int) -> int:
+    """Lower the connection budget to what the open-file limit allows."""
+    if resource is None:
+        return wanted
+    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    if soft == resource.RLIM_INFINITY:
+        return wanted
+    return max(1, min(wanted, soft - SPARE_DESCRIPTORS if soft > 2 * SPARE_DESCRIPTORS else soft // 2))
 
 
 class PymapScanner:
@@ -58,6 +100,11 @@ class PymapScanner:
             self.profile = replace(self.profile, max_retries=max_retries)
         if scan_delay is not None:
             self.profile = replace(self.profile, scan_delay=scan_delay)
+        allowed = descriptor_cap(self.profile.concurrency)
+        if allowed < self.profile.concurrency:
+            if verbose:
+                print(f"[!] Open-file limit: using {allowed} concurrent connections.", file=sys.stderr)
+            self.profile = replace(self.profile, concurrency=allowed)
         self.service_version = service_version
         self.os_detect = os_detect
         self.scripts = scripts or []
@@ -144,13 +191,17 @@ class PymapScanner:
             async with self._probe_slot(ip):
                 t0 = time.monotonic()
                 try:
-                    _, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=tcp_timeout)
+                    _, writer = await retry_local(
+                        lambda: asyncio.wait_for(asyncio.open_connection(ip, port), timeout=tcp_timeout)
+                    )
                 except ConnectionRefusedError:
                     # RST received -> host is definitely up. On Windows the elapsed
                     # time is mostly the OS retrying, so it is not a latency.
                     rtt = None if REFUSAL_IS_DELAYED else (time.monotonic() - t0) * 1000.0
                     return True, f"reset({port})", rtt
-                except (OSError, asyncio.TimeoutError):
+                except (OSError, asyncio.TimeoutError) as exc:
+                    if is_local_error(exc):
+                        raise
                     return False, "no-response", None
                 rtt = (time.monotonic() - t0) * 1000.0
                 writer.close()
@@ -219,9 +270,8 @@ class PymapScanner:
                 t0 = time.monotonic()
                 writer: asyncio.StreamWriter | None = None
                 try:
-                    _, writer = await asyncio.wait_for(
-                        asyncio.open_connection(ip, port),
-                        timeout=rtt_est.timeout,
+                    _, writer = await retry_local(
+                        lambda: asyncio.wait_for(asyncio.open_connection(ip, port), timeout=rtt_est.timeout)
                     )
                     rtt = (time.monotonic() - t0) * 1000.0
                     rtt_est.update(rtt / 1000.0)
@@ -247,6 +297,8 @@ class PymapScanner:
                 except asyncio.TimeoutError:
                     last_reason = "no-response"
                 except OSError as exc:
+                    if is_local_error(exc):
+                        raise
                     last_reason = f"host-unreach({exc.errno})"
                     return PortResult(
                         port=port,
@@ -400,7 +452,9 @@ class PymapScanner:
                         reason="no-response",
                         service=service,
                     )
-                except OSError:
+                except OSError as exc:
+                    if is_local_error(exc):
+                        raise
                     return PortResult(
                         port=port,
                         proto="udp",
@@ -410,7 +464,7 @@ class PymapScanner:
                     )
 
         async with self._probe_slot(ip):
-            return await loop.run_in_executor(None, _sync_udp)
+            return await retry_local(lambda: loop.run_in_executor(None, _sync_udp))
 
     def infer_os(self, ports: list[PortResult]) -> list[OSGuess]:
         guesses: list[OSGuess] = []

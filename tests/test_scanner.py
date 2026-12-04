@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import socket
 import threading
 import time
@@ -245,3 +246,36 @@ def test_icmp_ping_obeys_the_rate_limit(monkeypatch):
     with pytest.raises(OSError):
         asyncio.run(s._icmp_ping("127.0.0.1", 0.1))
     assert calls == [1]
+
+
+@pytest.mark.parametrize("failures", [2, 99])
+def test_running_out_of_descriptors_is_not_a_network_result(monkeypatch, failures):
+    calls = []
+
+    async def fake_connect(ip, port):
+        calls.append(port)
+        if len(calls) <= failures:
+            raise OSError(errno.EMFILE, "Too many open files")
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(scanner_mod.asyncio, "open_connection", fake_connect)
+    host = scan(make(), tcp=[80])
+    if failures == 2:
+        assert [p.state for p in host.ports] == ["closed"]
+    else:
+        # reported as a failure, not as a filtered port
+        assert (host.status, host.ports) == ("error", [])
+
+
+def test_connection_budget_fits_the_descriptor_limit(monkeypatch):
+    class Limit:
+        RLIMIT_NOFILE = 7
+        RLIM_INFINITY = -1
+
+        @staticmethod
+        def getrlimit(which):
+            return (256, 4096)
+
+    monkeypatch.setattr(scanner_mod, "resource", Limit)
+    assert PymapScanner(timing=4).profile.concurrency == 192
+    assert PymapScanner(timing=2).profile.concurrency == 25

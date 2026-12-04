@@ -29,6 +29,7 @@ Scripts: http-title, http-headers, banner, ftp-anon, redis-info, ssl-cert, smtp-
 - If no reverse-DNS lookup finishes for a whole DNS timeout, waiting hosts are reported without a name.
 - Control characters are removed from every report format.
 - A host that cannot be scanned is reported with status `error`; the others are still reported and the exit code is 1.
+- The connection budget is lowered to fit the open-file limit. Running out of local resources is reported as an error, never as a filtered port or a down host.
 - Ctrl-C exits with code 130.
 - One run covers at most 65536 targets; `--exclude` accepts CIDRs of any size.
 - `-F` and the default UDP scan use the 24 common ports. An explicit `--top-ports N` pads to N with low-numbered ports.
