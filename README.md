@@ -1,18 +1,22 @@
-# pymap
+# ZenScan (pymap)
 
-Asynchronous network and port scanner in pure Python (3.10+). Only scan networks you own or may test.
+Asynchronous network and port scanner in pure Python (3.10+), with no runtime dependencies.
 
-## Install and test
+> Only scan networks and systems you own or have written permission to test.
 
-    py -m pip install -e .[test]
-    py -m pytest -q
+## Install
+
+    pip install git+https://github.com/0day3xpl0it/ZenScan
+
+This installs the `pymap` command. The package is called `pymap-scanner` and is not on PyPI.
+On Windows, `py -m pip install ...` and `py -m pymap ...` work if `pip` or `pymap` is not on your PATH.
 
 ## Usage
 
-    py -m pymap 192.168.1.0/24 -sn              # host discovery
-    py -m pymap 192.168.1.0/24 -F -sV --open    # top 100 TCP ports with versions
-    py -m pymap 192.168.1.10 -A --script all -oN scan.txt -oX scan.xml -oJ scan.json -oG scan.gnmap
-    py -m pymap 192.168.1.10 -sU -F             # curated common UDP ports
+    pymap 192.168.1.0/24 -sn              # host discovery
+    pymap 192.168.1.0/24 -F -sV --open    # top 100 TCP ports with versions
+    pymap 192.168.1.10 -A --script all -oN scan.txt -oX scan.xml -oJ scan.json -oG scan.gnmap
+    pymap 192.168.1.10 -sU -F             # curated common UDP ports
 
 `-PS 22,80,443` sets the discovery ports, `-n` skips reverse DNS, `-v` shows progress.
 Scripts: http-title, http-headers, banner, ftp-anon, redis-info, ssl-cert, smtp-commands.
@@ -34,3 +38,15 @@ Scripts: http-title, http-headers, banner, ftp-anon, redis-info, ssl-cert, smtp-
 - Without admin rights discovery uses TCP only, so quiet devices may look down. Use `-Pn`.
 - Windows can take about 2 s to report a refused connection, so closed TCP ports may show as `filtered`.
 - A VPN can block the LAN. Enable its "Allow LAN connections" option if every host looks down.
+
+## Development
+
+    git clone https://github.com/0day3xpl0it/ZenScan
+    cd ZenScan
+    pip install -e ".[dev]"
+    python -m pytest -q        # tests use local servers only
+    python -m build            # wheel and source archive in dist/
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
