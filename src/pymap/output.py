@@ -9,7 +9,7 @@ from xml.dom import minidom
 
 from . import __version__
 from .models import HostResult
-from .text import clean_text
+from .text import clean_text, one_line
 
 
 def format_normal(
@@ -34,7 +34,7 @@ def format_normal(
         if open_only and not ping_only and not shown:
             up_count += h.status != "down"
             continue
-        label = f"{h.hostname} ({h.ip})" if h.hostname and h.hostname != h.ip else h.ip
+        label = f"{one_line(h.hostname)} ({h.ip})" if h.hostname and h.hostname != h.ip else h.ip
         lines.append(f"\nPymap scan report for {label}")
         if h.status == "down":
             lines.append(f"Host is down ({h.status_reason}).")
@@ -59,10 +59,10 @@ def format_normal(
             for p in shown:
                 port_col = f"{p.port}/{p.proto}"
                 svc_col = ("ssl/" + p.service) if (p.tls and not p.service.startswith("ssl") and p.service != "https") else p.service
-                row = f"{port_col:<11}{p.state:<15}{svc_col:<18}"
+                row = f"{port_col:<11}{p.state:<15}{one_line(svc_col):<18}"
                 if show_reason:
                     row += f"{p.reason:<16}"
-                row += p.version_string
+                row += one_line(p.version_string)
                 lines.append(row.rstrip())
 
                 for sname, sout in p.scripts.items():
@@ -164,12 +164,12 @@ def format_xml(hosts: list[HostResult], elapsed: float, args_str: str) -> str:
 def format_greppable(hosts: list[HostResult]) -> str:
     lines: list[str] = [f"# pymap {__version__} greppable output"]
     for h in hosts:
-        hn = f" ({h.hostname})" if h.hostname else ""
+        hn = f" ({one_line(h.hostname)})" if h.hostname else ""
         lines.append(f"Host: {h.ip}{hn}\tStatus: {h.status.capitalize()}")
         open_ports = [p for p in h.ports if p.state in {"open", "open|filtered"}]
         if open_ports:
             p_str = ", ".join(
-                f"{p.port}/{p.state}/{p.proto}//{p.service}//{' '.join(p.version_string.split())}/"
+                f"{p.port}/{p.state}/{p.proto}//{one_line(p.service)}//{one_line(p.version_string)}/"
                 for p in open_ports
             )
             lines.append(f"Host: {h.ip}{hn}\tPorts: {p_str}")

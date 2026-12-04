@@ -59,3 +59,13 @@ def test_json_removes_control_characters():
     p = out["ports"][0]
     assert {data["args"], out["target"], out["hostname"], p["service"], p["product"], p["version"], p["extrainfo"]} == {"ab"}
     assert p["scripts"] == {"banner": "ab\nnext"}
+
+
+def test_scanned_data_cannot_forge_report_lines():
+    host = HostResult(target="10.0.0.1", ip="10.0.0.1", status="up", hostname="a\nHost: 10.9.9.9\tx")
+    host.ports = [PortResult(80, "tcp", "open", "syn-ack", service="http\nforged", product="p\n22/tcp open")]
+    grep = format_greppable([host]).splitlines()
+    assert len(grep) == 3 and all(line.startswith("Host: 10.0.0.1 ") for line in grep[1:])
+    assert all(line.count("\t") == 1 for line in grep[1:])
+    lines = format_normal([host], 1.0).splitlines()
+    assert not any(line.startswith(("Host: 10.9", "forged", "22/tcp")) for line in lines)
