@@ -204,7 +204,8 @@ class PymapScanner:
                         return True, (time.monotonic() - t0) * 1000.0
             return False, None
 
-        return await loop.run_in_executor(None, _sync_ping)
+        async with self._probe_slot(ip):
+            return await loop.run_in_executor(None, _sync_ping)
 
     async def scan_tcp_connect(
         self, ip: str, port: int, rtt_est: AdaptiveRTT
@@ -505,7 +506,13 @@ class PymapScanner:
             random.shuffle(tcp_ports)
 
         if tcp_ports:
-            if self.use_raw:
+            use_raw = self.use_raw
+            if use_raw and ":" in ip:
+                if self.scan_type != "S":
+                    raise OSError(f"-s{self.scan_type} supports IPv4 targets only")
+                print(f"[!] {ip}: -sS supports IPv4 only; using TCP Connect (-sT).", file=sys.stderr)
+                use_raw = False
+            if use_raw:
                 all_results.extend(await self.scan_tcp_raw(ip, tcp_ports, rtt_est))
             else:
                 all_results.extend(
@@ -570,7 +577,12 @@ class PymapScanner:
         async def _one(disp: str, ip: str) -> HostResult:
             nonlocal done
             async with hosts_gate:
-                result = await self.scan_host(disp, ip, port_map)
+                try:
+                    result = await self.scan_host(disp, ip, port_map)
+                except OSError as exc:
+                    print(f"pymap: could not scan {ip}: {exc}", file=sys.stderr)
+                    result = HostResult(target=disp, ip=ip, status="error", status_reason=str(exc))
+                    result.end_time = time.time()
             done += 1
             if self.verbose:
                 print(f"[{done}/{len(targets)}] {ip} {result.status}", file=sys.stderr)

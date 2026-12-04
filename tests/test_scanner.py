@@ -3,7 +3,10 @@ import socket
 import threading
 import time
 
+import pytest
+
 from pymap import scanner as scanner_mod
+from pymap.output import format_normal
 from pymap.scanner import PymapScanner
 from pymap.timing import TimingProfile
 
@@ -202,3 +205,43 @@ def test_unanswered_reverse_dns_does_not_queue_hosts(monkeypatch):
     names, elapsed = asyncio.run(go())
     assert names == [""] * 60
     assert elapsed < 1.0
+
+
+def test_one_failing_host_keeps_the_others(monkeypatch):
+    s = make()
+    real = s.scan_host
+
+    async def flaky(disp, ip, port_map):
+        if ip.endswith(".2"):
+            raise OSError("no route")
+        return await real(disp, ip, port_map)
+
+    monkeypatch.setattr(s, "scan_host", flaky)
+    hosts = asyncio.run(s.run([("a", "127.0.0.1"), ("b", "127.0.0.2")], {}))
+    assert [h.status for h in hosts] == ["up", "error"]
+    text = format_normal(hosts, 1.0, open_only=True)
+    assert "Could not scan host (no route)" in text and "(1 host(s) up)" in text
+
+
+def test_raw_scan_reports_ipv6_target_as_error():
+    s = make()
+    s.scan_type, s.use_raw = "F", True
+    hosts = asyncio.run(s.run([("::1", "::1")], {"tcp": [80]}))
+    assert hosts[0].status == "error" and "IPv4" in hosts[0].status_reason
+
+
+def test_icmp_ping_obeys_the_rate_limit(monkeypatch):
+    calls = []
+
+    def refuse(*args):
+        raise OSError("not permitted")
+
+    async def acquire():
+        calls.append(1)
+
+    s = make(max_rate=1000)
+    monkeypatch.setattr(s.rate_limiter, "acquire", acquire)
+    monkeypatch.setattr(scanner_mod, "build_icmp_echo", refuse)
+    with pytest.raises(OSError):
+        asyncio.run(s._icmp_ping("127.0.0.1", 0.1))
+    assert calls == [1]

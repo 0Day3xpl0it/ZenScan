@@ -30,6 +30,10 @@ def format_normal(
     up_count = 0
     for h in hosts:
         shown = [p for p in h.ports if p.state in {"open", "open|filtered", "unfiltered"}]
+        if h.status == "error":
+            lines.append(f"\nPymap scan report for {h.ip}")
+            lines.append(f"Could not scan host ({one_line(h.status_reason)}).")
+            continue
         if open_only and not ping_only and not shown:
             up_count += h.status != "down"
             continue

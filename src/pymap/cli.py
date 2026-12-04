@@ -158,7 +158,7 @@ def run_scan(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: li
     elapsed = time.monotonic() - t0
     args_str = " ".join(argv if argv is not None else sys.argv[1:])
 
-    status = 0
+    status = 1 if any(h.status == "error" for h in hosts) else 0
     normal_out: str | None = None
     try:
         normal_out = format_normal(
