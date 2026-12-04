@@ -10,6 +10,7 @@ import random
 import socket
 import struct
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -35,6 +36,9 @@ MIN_DISCOVERY_TIMEOUT = 2.5 if REFUSAL_IS_DELAYED else 0.0
 DNS_WORKERS = 16
 
 RAW_SUPPORTED = sys.platform.startswith("linux")
+# Replies from every parallel raw scan queue up here; the default buffer holds only a few hundred
+RAW_RECEIVE_BUFFER = 8 * 1024 * 1024
+SO_RCVBUFFORCE = getattr(socket, "SO_RCVBUFFORCE", 33)  # Linux: lets root exceed rmem_max
 
 # Errors that say this computer ran out of something. They tell us nothing about the target.
 LOCAL_ERRNOS = {
@@ -326,11 +330,22 @@ class PymapScanner:
             service=service,
         )
 
+    def _open_raw_socket(self) -> socket.socket:
+        rs = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP)
+        try:
+            try:
+                rs.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, RAW_RECEIVE_BUFFER)
+            except OSError:
+                rs.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RAW_RECEIVE_BUFFER)
+        except OSError:
+            rs.close()
+            raise
+        return rs
+
     async def scan_tcp_raw(
         self, ip: str, ports: list[int], rtt_est: AdaptiveRTT
     ) -> list[PortResult]:
         """Raw-socket TCP SYN/FIN/NULL/Xmas/ACK/Window scanner (IPv4, privileged)."""
-        loop = asyncio.get_running_loop()
         flag_map = {
             "S": 0x02,  # SYN
             "F": 0x01,  # FIN
@@ -341,72 +356,97 @@ class PymapScanner:
         }
         flags = flag_map[self.scan_type]
         src_ip = get_source_ip_for(ip)
+        sport_base = self.source_port or random.randint(40000, 60000)
+        sent: dict[int, tuple[int, float]] = {}  # target port -> (our port, time sent)
+        results: dict[int, PortResult] = {}
+        wanted = len(set(ports))
+        stop = threading.Event()
+        failures: list[OSError] = []
 
-        def _raw_batch() -> list[PortResult]:
-            results: dict[int, PortResult] = {}
-            sport_base = self.source_port or random.randint(40000, 60000)
-            sent_times: dict[int, float] = {}
-            sent_sports: dict[int, int] = {}
+        with self._open_raw_socket() as rs:
+            rs.settimeout(0.05)
 
-            with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP) as rs:
-                rs.settimeout(0.05)
-                for idx, dport in enumerate(ports):
-                    sport = self.source_port or (sport_base + (idx % 5000))
-                    seg = build_tcp_segment(src_ip, ip, sport, dport, flags, seq=random.randint(1, 0xFFFFFFFF))
-                    sent_times[dport] = time.monotonic()
-                    sent_sports[dport] = sport
-                    rs.sendto(seg, (ip, 0))
-                    if self.profile.scan_delay > 0:
-                        time.sleep(self.profile.scan_delay)
+            def receive() -> None:
+                try:
+                    while not stop.is_set() and len(results) < wanted:
+                        try:
+                            packet, addr = rs.recvfrom(4096)
+                        except socket.timeout:
+                            continue
+                        result = self._parse_raw_reply(packet, addr[0], ip, sent)
+                        if result:
+                            results.setdefault(result.port, result)
+                except OSError as exc:
+                    failures.append(exc)
 
-                deadline = time.monotonic() + max(rtt_est.timeout, 1.0)
-                while time.monotonic() < deadline and len(results) < len(ports):
+            async def send(segment: bytes) -> None:
+                for _ in range(100):
                     try:
-                        pkt, addr = rs.recvfrom(4096)
-                    except socket.timeout:
-                        continue
-                    if addr[0] != ip or len(pkt) < 40:
-                        continue
-                    ihl = (pkt[0] & 0x0F) * 4
-                    ttl = pkt[8]
-                    tcp = pkt[ihl:ihl + 20]
-                    if len(tcp) < 20:
-                        continue
-                    r_sport, r_dport, _, _, _, r_flags, r_win, _, _ = struct.unpack("!HHIIBBHHH", tcp)
-                    if sent_sports.get(r_sport) != r_dport:
-                        continue
-                    rtt = (time.monotonic() - sent_times[r_sport]) * 1000.0
-                    svc = lookup_service(r_sport, "tcp")
+                        rs.sendto(segment, (ip, 0))
+                        return
+                    except socket.timeout:  # send buffer full
+                        await asyncio.sleep(0.01)
+                rs.sendto(segment, (ip, 0))
 
-                    if self.scan_type == "S":
-                        if (r_flags & 0x12) == 0x12:  # SYN+ACK
-                            # Send RST to close half-open connection cleanly
-                            rst = build_tcp_segment(src_ip, ip, r_dport, r_sport, 0x04)
-                            rs.sendto(rst, (ip, 0))
-                            results[r_sport] = PortResult(r_sport, "tcp", "open", "syn-ack", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
-                        elif r_flags & 0x04:  # RST
-                            results[r_sport] = PortResult(r_sport, "tcp", "closed", "reset", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
-                    elif self.scan_type in {"F", "N", "X"}:
-                        if r_flags & 0x04:
-                            results[r_sport] = PortResult(r_sport, "tcp", "closed", "reset", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
-                    elif self.scan_type == "A":
-                        if r_flags & 0x04:
-                            results[r_sport] = PortResult(r_sport, "tcp", "unfiltered", "reset", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
-                    elif self.scan_type == "W":
-                        if r_flags & 0x04:
-                            state = "open" if r_win > 0 else "closed"
-                            results[r_sport] = PortResult(r_sport, "tcp", state, "reset", svc, rtt_ms=round(rtt, 2), ttl=ttl, window=r_win)
+            # Replies are read while probes are still going out, or the buffer overflows
+            reader = threading.Thread(target=receive, name="pymap-raw", daemon=True)
+            reader.start()
+            try:
+                for index, dport in enumerate(ports):
+                    sport = self.source_port or (sport_base + (index % 5000))
+                    segment = build_tcp_segment(src_ip, ip, sport, dport, flags, seq=random.randint(1, 0xFFFFFFFF))
+                    async with self._probe_slot(ip):
+                        sent[dport] = (sport, time.monotonic())
+                        await retry_local(lambda: send(segment))
+                    if index % 64 == 63:
+                        await asyncio.sleep(0)  # let other hosts run
+                deadline = time.monotonic() + max(rtt_est.timeout, 1.0)
+                while reader.is_alive() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+            finally:
+                stop.set()
+                reader.join()
 
-            for dport in ports:
-                if dport not in results:
-                    svc = lookup_service(dport, "tcp")
-                    if self.scan_type in {"F", "N", "X"}:
-                        results[dport] = PortResult(dport, "tcp", "open|filtered", "no-response", svc)
-                    else:
-                        results[dport] = PortResult(dport, "tcp", "filtered", "no-response", svc)
-            return list(results.values())
+        if failures:
+            raise failures[0]
+        silent = "open|filtered" if self.scan_type in {"F", "N", "X"} else "filtered"
+        for dport in ports:
+            if dport not in results:
+                results[dport] = PortResult(dport, "tcp", silent, "no-response", lookup_service(dport, "tcp"))
+        return list(results.values())
 
-        return await loop.run_in_executor(None, _raw_batch)
+    def _parse_raw_reply(
+        self, packet: bytes, source: str, ip: str, sent: dict[int, tuple[int, float]]
+    ) -> PortResult | None:
+        """Turn one received IPv4 packet into a result, if it answers one of our probes."""
+        if source != ip or len(packet) < 40:
+            return None
+        header = (packet[0] & 0x0F) * 4
+        tcp = packet[header:header + 20]
+        if len(tcp) < 20:
+            return None
+        port, our_port, _, _, _, flags, window, _, _ = struct.unpack("!HHIIBBHHH", tcp)
+        probe = sent.get(port)
+        if probe is None or probe[0] != our_port:
+            return None
+
+        reset = bool(flags & 0x04)
+        if self.scan_type == "S" and (flags & 0x12) == 0x12:
+            # No RST is sent from here: the kernel already resets a connection it did not open
+            state, reason = "open", "syn-ack"
+        elif not reset:
+            return None
+        elif self.scan_type == "A":
+            state, reason = "unfiltered", "reset"
+        elif self.scan_type == "W":
+            state, reason = ("open" if window > 0 else "closed"), "reset"
+        else:
+            state, reason = "closed", "reset"
+        rtt = (time.monotonic() - probe[1]) * 1000.0
+        return PortResult(
+            port, "tcp", state, reason, lookup_service(port, "tcp"),
+            rtt_ms=round(rtt, 2), ttl=packet[8], window=window,
+        )
 
     async def scan_udp_port(
         self, ip: str, port: int, rtt_est: AdaptiveRTT

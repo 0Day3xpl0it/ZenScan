@@ -25,6 +25,7 @@ Scripts: http-title, http-headers, banner, ftp-anon, redis-info, ssl-cert, smtp-
 
 - One connection budget (set by `-T`) is shared by all hosts, including discovery probes.
 - `-T0` to `-T2` send discovery probes one at a time.
+- `--max-rate` also covers raw probes and ICMP pings.
 - The scan delay (`-T0` to `-T2`, `--scan-delay`) is the gap between port probes to the same host. `--max-rate` is the limit across all hosts. Neither covers `-sV` or script connections.
 - If no reverse-DNS lookup finishes for a whole DNS timeout, waiting hosts are reported without a name.
 - Control characters are removed from every report format.
