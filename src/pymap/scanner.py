@@ -73,6 +73,7 @@ class PymapScanner:
         self.dns_timeout = dns_timeout
         self._dns_pool = ThreadPoolExecutor(max_workers=DNS_WORKERS, thread_name_prefix="pymap-dns")
         self._dns_slots = asyncio.Semaphore(DNS_WORKERS)
+        self._dns_finished = 0
         self._sockets = asyncio.Semaphore(self.profile.concurrency)
         self._pacing: dict[str, tuple[asyncio.Lock, list[float]]] = {}
 
@@ -432,16 +433,36 @@ class PymapScanner:
 
         return guesses
 
+    async def _wait_for_dns_slot(self, slots: asyncio.Semaphore) -> bool:
+        """Wait in line for a lookup thread, but give up if the resolver is stuck.
+
+        Stuck means that no lookup at all finished during a whole dns_timeout.
+        """
+        acquire = asyncio.ensure_future(slots.acquire())
+        try:
+            while True:
+                before = self._dns_finished
+                done, _ = await asyncio.wait({acquire}, timeout=self.dns_timeout)
+                if done:
+                    return True
+                if self._dns_finished == before:
+                    return False
+        finally:
+            if not acquire.done():
+                acquire.cancel()
+
     async def reverse_dns(self, ip: str) -> str:
         if not self.resolve_dns:
             return ""
         loop = asyncio.get_running_loop()
         # Wait for a free thread first so that queueing does not use up the timeout
         slots = self._dns_slots
-        await slots.acquire()
+        if not await self._wait_for_dns_slot(slots):
+            return ""
         lookup = loop.run_in_executor(self._dns_pool, socket.gethostbyaddr, ip)
 
         def _finished(done: asyncio.Future) -> None:
+            self._dns_finished += 1
             slots.release()  # only when the thread is really free again
             if not done.cancelled():
                 done.exception()  # mark retrieved if we stopped waiting

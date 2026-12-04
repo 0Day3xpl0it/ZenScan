@@ -1,5 +1,6 @@
 import asyncio
 import socket
+import threading
 import time
 
 from pymap import scanner as scanner_mod
@@ -182,3 +183,25 @@ def test_scan_delay_spaces_udp_probes(udp_echo):
     ports = scan(s, udp=[udp_echo] * 4).ports
     assert time.monotonic() - start >= 0.35
     assert [p.state for p in ports] == ["open"] * 4
+
+
+def test_unanswered_reverse_dns_does_not_queue_hosts(monkeypatch):
+    release = threading.Event()
+
+    def stuck(ip):
+        release.wait(10)
+        raise socket.herror
+
+    monkeypatch.setattr(scanner_mod.socket, "gethostbyaddr", stuck)
+    s = make(resolve_dns=True, dns_timeout=0.2)
+
+    async def go():
+        start = time.monotonic()
+        names = await asyncio.gather(*(s.reverse_dns(f"10.0.0.{i}") for i in range(60)))
+        elapsed = time.monotonic() - start
+        release.set()
+        return names, elapsed
+
+    names, elapsed = asyncio.run(go())
+    assert names == [""] * 60
+    assert elapsed < 1.0
