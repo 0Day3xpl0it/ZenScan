@@ -43,6 +43,7 @@ def test_bad_target(capsys):
 
 
 def test_raw_scan_without_privilege(monkeypatch, capsys):
+    monkeypatch.setattr("pymap.scanner.RAW_SUPPORTED", True)
     monkeypatch.setattr("pymap.scanner.is_privileged", lambda: False)
     assert cli.main(["127.0.0.1", "-sF", "-p", "80"]) == 2
     assert "requires root" in capsys.readouterr().err

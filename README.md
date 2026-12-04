@@ -30,13 +30,13 @@ Scripts: http-title, http-headers, banner, ftp-anon, redis-info, ssl-cert, smtp-
 - Control characters are removed from every report format.
 - A host that cannot be scanned is reported with status `error`; the others are still reported and the exit code is 1.
 - The connection budget is lowered to fit the open-file limit. Running out of local resources is reported as an error, never as a filtered port or a down host.
+- Raw scans (`-sS -sF -sN -sX -sA -sW`) need Linux, root and IPv4. Elsewhere `-sS` falls back to `-sT` and the others stop with an error.
 - Ctrl-C exits with code 130.
 - One run covers at most 65536 targets; `--exclude` accepts CIDRs of any size.
 - `-F` and the default UDP scan use the 24 common ports. An explicit `--top-ports N` pads to N with low-numbered ports.
 
 ## Windows notes
 
-- Raw scans (`-sF -sN -sX -sA -sW`) are not available; `-sS` falls back to `-sT`.
 - Without admin rights discovery uses TCP only, so quiet devices may look down. Use `-Pn`.
 - Windows can take about 2 s to report a refused connection, so closed TCP ports may show as `filtered`.
 - A VPN can block the LAN. Enable its "Allow LAN connections" option if every host looks down.

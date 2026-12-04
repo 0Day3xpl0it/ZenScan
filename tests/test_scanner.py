@@ -279,3 +279,12 @@ def test_connection_budget_fits_the_descriptor_limit(monkeypatch):
     monkeypatch.setattr(scanner_mod, "resource", Limit)
     assert PymapScanner(timing=4).profile.concurrency == 192
     assert PymapScanner(timing=2).profile.concurrency == 25
+
+
+@pytest.mark.parametrize("on_linux", [False, True])
+def test_raw_scan_needs_linux_and_root(monkeypatch, on_linux):
+    monkeypatch.setattr(scanner_mod, "RAW_SUPPORTED", on_linux)
+    monkeypatch.setattr(scanner_mod, "is_privileged", lambda: not on_linux)
+    with pytest.raises(PermissionError, match="root" if on_linux else "Linux"):
+        PymapScanner(scan_type="F")
+    assert PymapScanner(scan_type="S").scan_type == "T"

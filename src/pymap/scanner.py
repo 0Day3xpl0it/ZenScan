@@ -34,6 +34,8 @@ MIN_DISCOVERY_TIMEOUT = 2.5 if REFUSAL_IS_DELAYED else 0.0
 
 DNS_WORKERS = 16
 
+RAW_SUPPORTED = sys.platform.startswith("linux")
+
 # Errors that say this computer ran out of something. They tell us nothing about the target.
 LOCAL_ERRNOS = {
     code
@@ -127,18 +129,19 @@ class PymapScanner:
         # Check privilege for raw-socket scan types
         raw_modes = {"S", "F", "N", "X", "A", "W"}
         self.use_raw = self.scan_type in raw_modes
-        if self.use_raw and not is_privileged():
-            if self.scan_type == "S":
-                print(
-                    "[!] TCP SYN scan (-sS) requires root/CAP_NET_RAW; falling back to TCP Connect (-sT).",
-                    file=sys.stderr,
-                )
+        if self.use_raw:
+            problem = ""
+            if not RAW_SUPPORTED:
+                # BSD and macOS never deliver TCP replies to raw sockets
+                problem = "is only supported on Linux"
+            elif not is_privileged():
+                problem = "requires root privileges (CAP_NET_RAW)"
+            if problem:
+                if self.scan_type != "S":
+                    raise PermissionError(f"Scan type -s{self.scan_type} {problem}.")
+                print(f"[!] TCP SYN scan (-sS) {problem}; falling back to TCP Connect (-sT).", file=sys.stderr)
                 self.scan_type = "T"
                 self.use_raw = False
-            else:
-                raise PermissionError(
-                    f"Scan type -s{self.scan_type} requires root privileges (CAP_NET_RAW)."
-                )
 
     @contextlib.asynccontextmanager
     async def _probe_slot(self, ip: str):
