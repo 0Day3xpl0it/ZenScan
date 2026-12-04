@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from xml.dom import minidom
 
 from . import __version__
 from .models import HostResult
@@ -157,8 +156,9 @@ def format_xml(hosts: list[HostResult], elapsed: float, args_str: str) -> str:
                 ET.SubElement(p_el, "script", id=sname, output=clean_text(sout))
     runstats = ET.SubElement(root, "runstats")
     ET.SubElement(runstats, "finished", elapsed=f"{elapsed:.2f}")
-    raw = ET.tostring(root, encoding="utf-8")
-    return minidom.parseString(raw).toprettyxml(indent="  ")
+    # ElementTree keeps newlines inside attributes on every supported Python; minidom does not before 3.13
+    ET.indent(root, space="  ")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True).decode("utf-8") + "\n"
 
 
 def format_greppable(hosts: list[HostResult]) -> str:
